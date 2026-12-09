@@ -1,19 +1,27 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { encodeEventTopics, encodeAbiParameters, type Address, type Hex, type PublicClient } from "viem";
+import {
+  encodeAbiParameters,
+  encodeErrorResult,
+  encodeEventTopics,
+  type Address,
+  type Hex,
+  type PublicClient,
+} from "viem";
 import { attributeTransactionFee } from "../src/diagnostics/feeAttribution.js";
-import { runPreflightGuard } from "../src/guard/preflight.js";
+import { extractRevertReason, runPreflightGuard } from "../src/guard/preflight.js";
 import { snapshotSponsorPools } from "../src/monitor/poolMonitor.js";
-import { scanWorkspaceForSecrets } from "../src/security/secretScan.js";
-import { CHALLENGE_SPONSOR_ABI } from "../src/protocol/abis.js";
+import { CHALLENGE_SPONSOR_ABI, REFERENCE_APP_ABI } from "../src/protocol/abis.js";
 import {
   ATLANTIC_CONTRACTS,
   PHAROS_ATLANTIC,
   REFERENCE_APP_CALLDATA,
 } from "../src/protocol/constants.js";
 import type { SponsoredTxUnsigned } from "../src/protocol/tx0x53.js";
+import { scanWorkspaceForSecrets } from "../src/security/secretScan.js";
+import { runBoundaryVerification } from "../src/verify/runner.js";
 
 const SENDER: Address = "0x1111111111111111111111111111111111111111";
 const PAYER: Address = ATLANTIC_CONTRACTS.challengeSponsor;
@@ -132,6 +140,18 @@ describe("6-Stage Preflight Guard", () => {
     expect(payerCheck?.severity).toBe("PASS");
     expect(bodyCheck?.severity).toBe("FAIL");
     expect(bodyCheck?.summary).toContain("REVERT-DRAIN RISK");
+  });
+
+  it("decodes custom Solidity revert errors like ZeroInput() instead of unknown reason", () => {
+    const zeroInputData = encodeErrorResult({
+      abi: REFERENCE_APP_ABI,
+      errorName: "ZeroInput",
+    });
+    const decoded = extractRevertReason({
+      shortMessage: "Execution reverted for an unknown reason.",
+      data: zeroInputData,
+    });
+    expect(decoded).toBe("ZeroInput()");
   });
 
   it("enriches declined willPay with ChallengeSponsor checkPayment Decision reason", async () => {
@@ -331,21 +351,74 @@ describe("Fee Attribution & Settlement Reconciler", () => {
     expect(result.feeBearer).toBe("SENDER_ORDINARY_BALANCE");
     expect(result.senderOrdinaryDeltaWei).toBe(-fee);
   });
+
+  it("returns SPONSORED_UNRESOLVED instead of guessing when historical state is pruned and no logs/snapshots exist", async () => {
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed: 28_980n,
+      effectiveGasPrice: 1_000_000_000n,
+      logs: [],
+    });
+
+    const result = await attributeTransactionFee(client, TX_HASH);
+    expect(result.classification).toBe("SPONSORED_UNRESOLVED");
+    expect(result.feeBearer).toBe("UNRESOLVED");
+    expect(result.sponsorApproved).toBeNull();
+  });
+
+  it("uses unchanged vault balance (delta == 0) to detect SPONSOR_DECLINED_SENDER_PAID when sender history is pruned", async () => {
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed: 28_980n,
+      effectiveGasPrice: 1_000_000_000n,
+      logs: [],
+      vaultPrev: 410n * 10n ** 18n,
+      vaultCurr: 410n * 10n ** 18n,
+    });
+
+    const result = await attributeTransactionFee(client, TX_HASH);
+    expect(result.classification).toBe("SPONSOR_DECLINED_SENDER_PAID");
+    expect(result.feeBearer).toBe("SENDER_ORDINARY_BALANCE");
+    expect(result.sponsorApproved).toBe(false);
+  });
 });
 
 describe("Sponsor Pool Monitor", () => {
-  it("flags CRITICAL on pending withdrawal and reports healthy vault metrics otherwise", async () => {
-    const healthyClient = createMockClient({ lockedBalance: 410n * 10n ** 18n });
-    const [healthy] = await snapshotSponsorPools({
-      client: healthyClient,
+  it("flags WARNING when margin above water level is tight, CRITICAL below floor or on pending withdrawal, and HEALTHY with ample margin", async () => {
+    // 410 PROS at 20 gwei cap => 400 PROS water level, +10 PROS margin (<= 25 PROS default warn margin)
+    const tightClient = createMockClient({ lockedBalance: 410n * 10n ** 18n });
+    const [tight] = await snapshotSponsorPools({
+      client: tightClient,
       sponsors: [{ address: PAYER, label: "ChallengeSponsor" }],
     });
+    expect(tight.health).toBe("WARNING");
+    expect(tight.waterLevelWei).toBe(400n * 10n ** 18n);
+    expect(tight.marginAboveWaterLevelWei).toBe(10n * 10n ** 18n);
+    expect(tight.alerts[0]).toContain("Margin above water level");
+
+    // 999 PROS at 20 gwei cap => +599 PROS margin => HEALTHY
+    const healthyClient = createMockClient({ lockedBalance: 999n * 10n ** 18n });
+    const [healthy] = await snapshotSponsorPools({
+      client: healthyClient,
+      sponsors: [{ address: PAYER, label: "TargetedSponsor" }],
+    });
     expect(healthy.health).toBe("HEALTHY");
-    expect(healthy.vaultMaxGasPriceWei).toBe(20_000_000_000n);
     expect(healthy.alerts).toHaveLength(0);
 
+    // 395 PROS at 20 gwei cap => BELOW 400 PROS water level => CRITICAL + 0 runway
+    const belowFloorClient = createMockClient({ lockedBalance: 395n * 10n ** 18n });
+    const [belowFloor] = await snapshotSponsorPools({
+      client: belowFloorClient,
+      sponsors: [{ address: PAYER, label: "LowSponsor" }],
+    });
+    expect(belowFloor.health).toBe("CRITICAL");
+    expect(belowFloor.estimatedTxRunway).toBe(0n);
+    expect(belowFloor.alerts[0]).toContain("TX_SPONSOR_BELOW_WATER_LEVEL");
+
     const exitingClient = createMockClient({
-      lockedBalance: 410n * 10n ** 18n,
+      lockedBalance: 999n * 10n ** 18n,
       withdrawal: [10n * 10n ** 18n, 34_300_000n],
     });
     const [critical] = await snapshotSponsorPools({
@@ -358,7 +431,7 @@ describe("Sponsor Pool Monitor", () => {
 });
 
 describe("Workspace Secret Scanner", () => {
-  it("passes clean workspaces and flags leaked .env private keys or hardcoded assignments", async () => {
+  it("passes clean workspaces, flags leaked .env keys, and warns on standalone 64-hex literals outside allowlist", async () => {
     const dir = await mkdtemp(join(tmpdir(), "pharos-scan-"));
     try {
       const dummyKey = "0x" + "ab".repeat(32);
@@ -368,11 +441,69 @@ describe("Workspace Secret Scanner", () => {
       const clean = await scanWorkspaceForSecrets(dir);
       expect(clean.passed).toBe(true);
       expect(clean.findings).toHaveLength(0);
+      expect(clean.warnings).toHaveLength(0);
+
+      // Standalone 64-hex string in a non-allowlisted file triggers a warning
+      await writeFile(join(dir, "notes.txt"), `raw hex: 0x${"cd".repeat(32)}\n`);
+      const warned = await scanWorkspaceForSecrets(dir);
+      expect(warned.passed).toBe(true);
+      expect(warned.warnings).toHaveLength(1);
+      expect(warned.warnings[0]?.file).toBe("notes.txt");
 
       await writeFile(join(dir, "leaked.md"), `oops: ${dummyKey}\n`);
       const leaked = await scanWorkspaceForSecrets(dir);
       expect(leaked.passed).toBe(false);
       expect(leaked.findings[0]?.file).toBe("leaked.md");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Boundary Verification Runner Resilience", () => {
+  it("catches B1/B2/B4 RPC broadcast failures, still writes all reports, and reflects failures in SUBMISSION_PROOF.md", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pharos-runner-"));
+    try {
+      const baseClient = createMockClient();
+      const mockClient = {
+        ...baseClient,
+        readContract: vi.fn(async (args: { functionName: string }) => {
+          if (args.functionName === "remainingBudgetWei") {
+            return 20_000_000_000_000_000n;
+          }
+          return (baseClient.readContract as ReturnType<typeof vi.fn>)(args);
+        }),
+        request: vi.fn(async ({ method }: { method: string }) => {
+          if (method === "eth_sendRawTransaction") {
+            throw new Error("RPC 429 rate limit exceeded");
+          }
+          return null;
+        }),
+      } as unknown as PublicClient;
+
+      const mdPath = join(dir, "report.md");
+      const jsonPath = join(dir, "report.json");
+      const proofPath = join(dir, "SUBMISSION_PROOF.md");
+
+      const report = await runBoundaryVerification({
+        client: mockClient,
+        rpcUrl: "https://mock-rpc.invalid",
+        accountAPrivateKey: ("0x" + "11".repeat(32)) as Hex,
+        accountBPrivateKey: ("0x" + "22".repeat(32)) as Hex,
+        accountCPrivateKey: ("0x" + "33".repeat(32)) as Hex,
+        dryRun: false,
+        reportMarkdownPath: mdPath,
+        reportJsonPath: jsonPath,
+        submissionProofPath: proofPath,
+      });
+
+      const b1 = report.cases.find((c) => c.id === "B1_SPONSORED_SUCCESS");
+      expect(b1?.passed).toBe(false);
+      expect(b1?.broadcastError).toContain("429");
+
+      const proofContent = await readFile(proofPath, "utf8");
+      expect(proofContent).toContain("FAIL");
+      expect(proofContent).not.toContain("Account B executed a clean sponsored");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

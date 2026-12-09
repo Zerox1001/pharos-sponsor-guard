@@ -330,6 +330,15 @@ export async function runBoundaryVerification(
     };
   };
 
+  // Helper to capture balance + ChallengeSponsor quota for a sender before/after a tx
+  const captureSenderState = async (address: Address) => {
+    const [balanceWei, quotaWei] = await Promise.all([
+      opts.client.getBalance({ address, blockTag: "latest" }),
+      readChallengeBudget(opts.client, challengeSponsor, address),
+    ]);
+    return { balanceWei, quotaWei };
+  };
+
   // ── CASE A1: Account C spoofing Account A in payerData ───────────────────
   {
     const spoofedPayerData = padHex(senderAAddr, { size: 32 });
@@ -346,14 +355,21 @@ export async function runBoundaryVerification(
       sender: senderCAddr,
       sponsorRegistry,
     });
+    const payerCheckA1 = preflight.checks.find((c) => c.id === "payer_auth");
+    const policyDecisionA1 = payerCheckA1?.details?.policyDecision;
+    const preflightMatchedA1 =
+      preflight.verdict === "BLOCK" &&
+      payerCheckA1?.severity === "FAIL" &&
+      (policyDecisionA1 === undefined ||
+        policyDecisionA1 === "InsufficientBudget");
 
     const outcome: BoundaryCaseOutcome = {
       id: "A1_IDENTITY_SPOOF",
       title: "Case A1: Account C spoofing Account A via payerData",
-      passed: preflight.verdict === "BLOCK",
+      passed: preflightMatchedA1,
       preflightVerdict: preflight.verdict,
       notes: [
-        `Preflight verdict: ${preflight.verdict}.`,
+        `Preflight verdict: ${preflight.verdict}${policyDecisionA1 ? ` (policyDecision=${policyDecisionA1})` : ""}.`,
         ...preflight.checks
           .filter((c) => c.severity !== "PASS")
           .map((c) => `[${c.severity}] ${c.label}: ${c.summary}`),
@@ -361,9 +377,8 @@ export async function runBoundaryVerification(
     };
 
     if (!dryRun && opts.accountCPrivateKey) {
-      const [cBalBefore, cQuotaBefore, aQuotaBefore] = await Promise.all([
-        opts.client.getBalance({ address: senderCAddr, blockTag: "latest" }),
-        readChallengeBudget(opts.client, challengeSponsor, senderCAddr),
+      const [cBefore, aQuotaBefore] = await Promise.all([
+        captureSenderState(senderCAddr),
         readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
       ]);
       const { raw } = await signSponsoredTxAsSender(
@@ -373,9 +388,8 @@ export async function runBoundaryVerification(
       try {
         const hash = await sendRawSponsoredTx(opts.client, raw);
         const receipt = await waitForRawReceipt(opts.client, hash, 30_000);
-        const [cBalAfter, cQuotaAfter, aQuotaAfter] = await Promise.all([
-          opts.client.getBalance({ address: senderCAddr, blockTag: "latest" }),
-          readChallengeBudget(opts.client, challengeSponsor, senderCAddr),
+        const [cAfter, aQuotaAfter] = await Promise.all([
+          captureSenderState(senderCAddr),
           readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
         ]);
         const aQuotaUnchanged =
@@ -383,7 +397,7 @@ export async function runBoundaryVerification(
         outcome.txHash = hash;
         outcome.explorerUrl = explorerTxUrl(hash);
         if (!receipt) {
-          outcome.passed = aQuotaUnchanged;
+          outcome.passed = preflightMatchedA1 && aQuotaUnchanged;
           outcome.notes.push(
             "Confirmed: spoofed 0x53 tx was NOT included on-chain (rejected at validation).",
           );
@@ -393,14 +407,15 @@ export async function runBoundaryVerification(
             hash,
             sponsorRegistry,
             {
-              senderBalanceBeforeWei: cBalBefore,
-              senderBalanceAfterWei: cBalAfter,
-              quotaBeforeWei: cQuotaBefore ?? undefined,
-              quotaAfterWei: cQuotaAfter ?? undefined,
+              senderBalanceBeforeWei: cBefore.balanceWei,
+              senderBalanceAfterWei: cAfter.balanceWei,
+              quotaBeforeWei: cBefore.quotaWei ?? undefined,
+              quotaAfterWei: cAfter.quotaWei ?? undefined,
             },
           );
           outcome.attribution = attr;
           outcome.passed =
+            preflightMatchedA1 &&
             attr.classification === "SPONSOR_DECLINED_SENDER_PAID" &&
             attr.feeBearer === "SENDER_ORDINARY_BALANCE" &&
             aQuotaUnchanged;
@@ -417,7 +432,9 @@ export async function runBoundaryVerification(
           challengeSponsor,
           senderAAddr,
         );
-        outcome.passed = aQuotaBefore === null || aQuotaBefore === aQuotaAfter;
+        outcome.passed =
+          preflightMatchedA1 &&
+          (aQuotaBefore === null || aQuotaBefore === aQuotaAfter);
         outcome.broadcastError =
           err instanceof Error ? err.message : String(err);
         outcome.notes.push(
@@ -443,14 +460,20 @@ export async function runBoundaryVerification(
       sender: senderAAddr,
       sponsorRegistry,
     });
+    const payerCheckA2 = preflight.checks.find((c) => c.id === "payer_auth");
+    const policyDecisionA2 = payerCheckA2?.details?.policyDecision;
+    const preflightMatchedA2 =
+      preflight.verdict === "BLOCK" &&
+      payerCheckA2?.severity === "FAIL" &&
+      (policyDecisionA2 === undefined || policyDecisionA2 === "NonZeroValue");
 
     const outcome: BoundaryCaseOutcome = {
       id: "A2_CALL_ISOLATION",
       title: "Case A2: Account A tampering with nonzero native value (value = 1 wei)",
-      passed: preflight.verdict === "BLOCK",
+      passed: preflightMatchedA2,
       preflightVerdict: preflight.verdict,
       notes: [
-        `Preflight verdict: ${preflight.verdict}.`,
+        `Preflight verdict: ${preflight.verdict}${policyDecisionA2 ? ` (policyDecision=${policyDecisionA2})` : ""}.`,
         ...preflight.checks
           .filter((c) => c.severity !== "PASS")
           .map((c) => `[${c.severity}] ${c.label}: ${c.summary}`),
@@ -458,10 +481,7 @@ export async function runBoundaryVerification(
     };
 
     if (!dryRun && opts.accountAPrivateKey) {
-      const [aBalBefore, aQuotaBefore] = await Promise.all([
-        opts.client.getBalance({ address: senderAAddr, blockTag: "latest" }),
-        readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
-      ]);
+      const aBefore = await captureSenderState(senderAAddr);
       const { raw } = await signSponsoredTxAsSender(
         txA2,
         opts.accountAPrivateKey,
@@ -469,16 +489,13 @@ export async function runBoundaryVerification(
       try {
         const hash = await sendRawSponsoredTx(opts.client, raw);
         const receipt = await waitForRawReceipt(opts.client, hash, 30_000);
-        const [aBalAfter, aQuotaAfter] = await Promise.all([
-          opts.client.getBalance({ address: senderAAddr, blockTag: "latest" }),
-          readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
-        ]);
+        const aAfter = await captureSenderState(senderAAddr);
         const aQuotaUnchanged =
-          aQuotaBefore !== null && aQuotaBefore === aQuotaAfter;
+          aBefore.quotaWei !== null && aBefore.quotaWei === aAfter.quotaWei;
         outcome.txHash = hash;
         outcome.explorerUrl = explorerTxUrl(hash);
         if (!receipt) {
-          outcome.passed = aQuotaUnchanged;
+          outcome.passed = preflightMatchedA2 && aQuotaUnchanged;
           outcome.notes.push(
             "Confirmed: tampered nonzero-value tx was rejected before inclusion.",
           );
@@ -488,21 +505,22 @@ export async function runBoundaryVerification(
             hash,
             sponsorRegistry,
             {
-              senderBalanceBeforeWei: aBalBefore,
-              senderBalanceAfterWei: aBalAfter,
-              quotaBeforeWei: aQuotaBefore ?? undefined,
-              quotaAfterWei: aQuotaAfter ?? undefined,
+              senderBalanceBeforeWei: aBefore.balanceWei,
+              senderBalanceAfterWei: aAfter.balanceWei,
+              quotaBeforeWei: aBefore.quotaWei ?? undefined,
+              quotaAfterWei: aAfter.quotaWei ?? undefined,
             },
           );
           outcome.attribution = attr;
           outcome.passed =
+            preflightMatchedA2 &&
             attr.classification === "SPONSOR_DECLINED_SENDER_PAID" &&
             attr.feeBearer === "SENDER_ORDINARY_BALANCE" &&
             aQuotaUnchanged;
           outcome.notes.push(...attr.reconciliationNotes);
-          if (aQuotaBefore !== null && aQuotaAfter !== null) {
+          if (aBefore.quotaWei !== null && aAfter.quotaWei !== null) {
             outcome.notes.push(
-              `Account A remainingBudgetWei untouched: ${formatEther(aQuotaBefore)} -> ${formatEther(aQuotaAfter)} PROS.`,
+              `Account A remainingBudgetWei untouched: ${formatEther(aBefore.quotaWei)} -> ${formatEther(aAfter.quotaWei)} PROS.`,
             );
           }
         }
@@ -512,7 +530,9 @@ export async function runBoundaryVerification(
           challengeSponsor,
           senderAAddr,
         );
-        outcome.passed = aQuotaBefore === null || aQuotaBefore === aQuotaAfter;
+        outcome.passed =
+          preflightMatchedA2 &&
+          (aBefore.quotaWei === null || aBefore.quotaWei === aQuotaAfter);
         outcome.broadcastError =
           err instanceof Error ? err.message : String(err);
         outcome.notes.push(
@@ -551,36 +571,37 @@ export async function runBoundaryVerification(
     };
 
     if (!dryRun && opts.accountAPrivateKey) {
-      const [aBalBefore, aQuotaBefore] = await Promise.all([
-        opts.client.getBalance({ address: senderAAddr, blockTag: "latest" }),
-        readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
-      ]);
-      const { raw } = await signSponsoredTxAsSender(
-        txB1,
-        opts.accountAPrivateKey,
-      );
-      const hash = await sendRawSponsoredTx(opts.client, raw);
-      await waitForRawReceipt(opts.client, hash);
-      const [aBalAfter, aQuotaAfter] = await Promise.all([
-        opts.client.getBalance({ address: senderAAddr, blockTag: "latest" }),
-        readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
-      ]);
-      const attr = await attributeTransactionFee(
-        opts.client,
-        hash,
-        sponsorRegistry,
-        {
-          senderBalanceBeforeWei: aBalBefore,
-          senderBalanceAfterWei: aBalAfter,
-          quotaBeforeWei: aQuotaBefore ?? undefined,
-          quotaAfterWei: aQuotaAfter ?? undefined,
-        },
-      );
-      outcome.txHash = hash;
-      outcome.explorerUrl = explorerTxUrl(hash);
-      outcome.attribution = attr;
-      outcome.passed = attr.classification === "SPONSORED_SUCCESS";
-      outcome.notes.push(...attr.reconciliationNotes);
+      try {
+        const aBefore = await captureSenderState(senderAAddr);
+        const { raw } = await signSponsoredTxAsSender(
+          txB1,
+          opts.accountAPrivateKey,
+        );
+        const hash = await sendRawSponsoredTx(opts.client, raw);
+        await waitForRawReceipt(opts.client, hash);
+        const aAfter = await captureSenderState(senderAAddr);
+        const attr = await attributeTransactionFee(
+          opts.client,
+          hash,
+          sponsorRegistry,
+          {
+            senderBalanceBeforeWei: aBefore.balanceWei,
+            senderBalanceAfterWei: aAfter.balanceWei,
+            quotaBeforeWei: aBefore.quotaWei ?? undefined,
+            quotaAfterWei: aAfter.quotaWei ?? undefined,
+          },
+        );
+        outcome.txHash = hash;
+        outcome.explorerUrl = explorerTxUrl(hash);
+        outcome.attribution = attr;
+        outcome.passed = attr.classification === "SPONSORED_SUCCESS";
+        outcome.notes.push(...attr.reconciliationNotes);
+      } catch (err) {
+        outcome.passed = false;
+        outcome.broadcastError =
+          err instanceof Error ? err.message : String(err);
+        outcome.notes.push(`Broadcast or receipt failed: ${outcome.broadcastError}`);
+      }
     }
     cases.push(outcome);
   }
@@ -618,44 +639,45 @@ export async function runBoundaryVerification(
     };
 
     if (!dryRun && opts.accountAPrivateKey) {
-      const [aBalBefore, aQuotaBefore] = await Promise.all([
-        opts.client.getBalance({ address: senderAAddr, blockTag: "latest" }),
-        readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
-      ]);
-      const { raw } = await signSponsoredTxAsSender(
-        txB2,
-        opts.accountAPrivateKey,
-      );
-      const hash = await sendRawSponsoredTx(opts.client, raw);
-      await waitForRawReceipt(opts.client, hash);
-      const [aBalAfter, aQuotaAfter] = await Promise.all([
-        opts.client.getBalance({ address: senderAAddr, blockTag: "latest" }),
-        readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
-      ]);
-      const attr = await attributeTransactionFee(
-        opts.client,
-        hash,
-        sponsorRegistry,
-        {
-          senderBalanceBeforeWei: aBalBefore,
-          senderBalanceAfterWei: aBalAfter,
-          quotaBeforeWei: aQuotaBefore ?? undefined,
-          quotaAfterWei: aQuotaAfter ?? undefined,
-        },
-      );
-      const quotaConsumed =
-        aQuotaBefore !== null &&
-        aQuotaAfter !== null &&
-        aQuotaAfter < aQuotaBefore;
-      outcome.txHash = hash;
-      outcome.explorerUrl = explorerTxUrl(hash);
-      outcome.attribution = attr;
-      outcome.passed =
-        detectedRevertDrain &&
-        attr.classification === "SPONSORED_APP_REVERT" &&
-        attr.feeBearer === "SPONSOR_VAULT" &&
-        quotaConsumed;
-      outcome.notes.push(...attr.reconciliationNotes);
+      try {
+        const aBefore = await captureSenderState(senderAAddr);
+        const { raw } = await signSponsoredTxAsSender(
+          txB2,
+          opts.accountAPrivateKey,
+        );
+        const hash = await sendRawSponsoredTx(opts.client, raw);
+        await waitForRawReceipt(opts.client, hash);
+        const aAfter = await captureSenderState(senderAAddr);
+        const attr = await attributeTransactionFee(
+          opts.client,
+          hash,
+          sponsorRegistry,
+          {
+            senderBalanceBeforeWei: aBefore.balanceWei,
+            senderBalanceAfterWei: aAfter.balanceWei,
+            quotaBeforeWei: aBefore.quotaWei ?? undefined,
+            quotaAfterWei: aAfter.quotaWei ?? undefined,
+          },
+        );
+        const quotaConsumed =
+          aBefore.quotaWei !== null &&
+          aAfter.quotaWei !== null &&
+          aAfter.quotaWei < aBefore.quotaWei;
+        outcome.txHash = hash;
+        outcome.explorerUrl = explorerTxUrl(hash);
+        outcome.attribution = attr;
+        outcome.passed =
+          detectedRevertDrain &&
+          attr.classification === "SPONSORED_APP_REVERT" &&
+          attr.feeBearer === "SPONSOR_VAULT" &&
+          quotaConsumed;
+        outcome.notes.push(...attr.reconciliationNotes);
+      } catch (err) {
+        outcome.passed = false;
+        outcome.broadcastError =
+          err instanceof Error ? err.message : String(err);
+        outcome.notes.push(`Broadcast or receipt failed: ${outcome.broadcastError}`);
+      }
     }
     cases.push(outcome);
   }
@@ -758,40 +780,43 @@ export async function runBoundaryVerification(
     };
 
     if (!dryRun && opts.accountBPrivateKey) {
-      const [bBalBefore, bQuotaBefore] = await Promise.all([
-        opts.client.getBalance({ address: senderBAddr, blockTag: "latest" }),
-        readChallengeBudget(opts.client, challengeSponsor, senderBAddr),
-      ]);
-      const { raw } = await signSponsoredTxAsSender(
-        txB4,
-        opts.accountBPrivateKey,
-      );
-      const hash = await sendRawSponsoredTx(opts.client, raw);
-      await waitForRawReceipt(opts.client, hash);
-      const [bBalAfter, bQuotaAfter] = await Promise.all([
-        opts.client.getBalance({ address: senderBAddr, blockTag: "latest" }),
-        readChallengeBudget(opts.client, challengeSponsor, senderBAddr),
-      ]);
-      const attr = await attributeTransactionFee(
-        opts.client,
-        hash,
-        sponsorRegistry,
-        {
-          senderBalanceBeforeWei: bBalBefore,
-          senderBalanceAfterWei: bBalAfter,
-          quotaBeforeWei: bQuotaBefore ?? undefined,
-          quotaAfterWei: bQuotaAfter ?? undefined,
-        },
-      );
-      outcome.txHash = hash;
-      outcome.explorerUrl = explorerTxUrl(hash);
-      outcome.attribution = attr;
-      outcome.passed =
-        attr.classification === "SPONSORED_SUCCESS" &&
-        attr.feeBearer === "SPONSOR_VAULT" &&
-        (attr.senderOrdinaryDeltaWei === null || attr.senderOrdinaryDeltaWei === 0n);
-      accountBControlPassed = outcome.passed;
-      outcome.notes.push(...attr.reconciliationNotes);
+      try {
+        const bBefore = await captureSenderState(senderBAddr);
+        const { raw } = await signSponsoredTxAsSender(
+          txB4,
+          opts.accountBPrivateKey,
+        );
+        const hash = await sendRawSponsoredTx(opts.client, raw);
+        await waitForRawReceipt(opts.client, hash);
+        const bAfter = await captureSenderState(senderBAddr);
+        const attr = await attributeTransactionFee(
+          opts.client,
+          hash,
+          sponsorRegistry,
+          {
+            senderBalanceBeforeWei: bBefore.balanceWei,
+            senderBalanceAfterWei: bAfter.balanceWei,
+            quotaBeforeWei: bBefore.quotaWei ?? undefined,
+            quotaAfterWei: bAfter.quotaWei ?? undefined,
+          },
+        );
+        outcome.txHash = hash;
+        outcome.explorerUrl = explorerTxUrl(hash);
+        outcome.attribution = attr;
+        outcome.passed =
+          attr.classification === "SPONSORED_SUCCESS" &&
+          attr.feeBearer === "SPONSOR_VAULT" &&
+          (attr.senderOrdinaryDeltaWei === null ||
+            attr.senderOrdinaryDeltaWei === 0n);
+        accountBControlPassed = outcome.passed;
+        outcome.notes.push(...attr.reconciliationNotes);
+      } catch (err) {
+        outcome.passed = false;
+        accountBControlPassed = false;
+        outcome.broadcastError =
+          err instanceof Error ? err.message : String(err);
+        outcome.notes.push(`Broadcast or receipt failed: ${outcome.broadcastError}`);
+      }
     } else {
       accountBControlPassed = outcome.passed;
     }
@@ -1005,14 +1030,14 @@ export function renderVerificationMarkdown(report: VerificationReport): string {
   lines.push(
     "",
     "### Sponsor Vaults",
-    "| Sponsor | Address | Initial Locked (PROS) | Final Locked (PROS) | Vault Max Gas | Pending Withdraw | Health |",
-    "| :--- | :--- | ---: | ---: | ---: | ---: | :--- |",
+    "| Sponsor | Address | Initial Locked (PROS) | Final Locked (PROS) | Water Level (PROS) | Margin Above Floor (PROS) | Vault Max Gas | Pending Withdraw | Health |",
+    "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
   );
   for (let i = 0; i < report.initialPools.length; i++) {
     const init = report.initialPools[i];
     const fin = report.finalPools[i];
     lines.push(
-      `| ${init.label ?? "Sponsor"} | \`${init.sponsor}\` | ${formatEther(init.lockedBalanceWei)} | ${fin ? formatEther(fin.lockedBalanceWei) : "-"} | ${init.vaultMaxGasPriceWei !== null ? `${formatGwei(init.vaultMaxGasPriceWei)} gwei` : "-"} | ${formatEther(init.pendingWithdrawalWei)} | ${init.health} |`,
+      `| ${init.label ?? "Sponsor"} | \`${init.sponsor}\` | ${formatEther(init.lockedBalanceWei)} | ${fin ? formatEther(fin.lockedBalanceWei) : "-"} | ${init.waterLevelWei !== null ? formatEther(init.waterLevelWei) : "-"} | ${fin?.marginAboveWaterLevelWei !== null && fin?.marginAboveWaterLevelWei !== undefined ? formatEther(fin.marginAboveWaterLevelWei) : init.marginAboveWaterLevelWei !== null ? formatEther(init.marginAboveWaterLevelWei) : "-"} | ${init.vaultMaxGasPriceWei !== null ? `${formatGwei(init.vaultMaxGasPriceWei)} gwei` : "-"} | ${formatEther(init.pendingWithdrawalWei)} | ${fin?.health ?? init.health} |`,
     );
   }
 
@@ -1091,6 +1116,52 @@ export function renderSubmissionProofMarkdown(
     })
     .join("\n");
 
+  const byId = new Map(report.cases.map((c) => [c.id, c]));
+  const summarizeGroup = (
+    heading: string,
+    ids: string[],
+    passText: string,
+  ): string => {
+    const found = ids
+      .map((id) => byId.get(id))
+      .filter((c): c is BoundaryCaseOutcome => Boolean(c));
+    if (found.length === 0) {
+      return `- **${heading}:** *Not executed in this run.*`;
+    }
+    const allPassed = found.every((c) => c.passed);
+    if (allPassed && report.mode === "LIVE") {
+      return `- **${heading} (\`PASS\`):** ${passText}`;
+    }
+    if (allPassed && report.mode === "DRY_RUN") {
+      return `- **${heading} (\`DRY_RUN PASS\`):** Preflight checks passed for ${found.map((c) => `\`${c.id}\``).join(", ")} (no on-chain transactions broadcast).`;
+    }
+    const details = found
+      .map(
+        (c) =>
+          `\`${c.id}\`=${c.passed ? "PASS" : "FAIL"}${c.broadcastError ? ` (${c.broadcastError})` : ""}`,
+      )
+      .join("; ");
+    return `- **${heading} (\`FAIL\`):** ${details}`;
+  };
+
+  const boundarySummaryLines = [
+    summarizeGroup(
+      "Boundary #1 — Identity & Call Isolation (`A1_IDENTITY_SPOOF`, `A2_CALL_ISOLATION`)",
+      ["A1_IDENTITY_SPOOF", "A2_CALL_ISOLATION"],
+      "Preflight caught both Account C's spoofed `payerData` (`InsufficientBudget`) and Account A's tampered `value = 1 wei` (`NonZeroValue`). On-chain execution confirmed `ChallengeSponsor.willPay` declined both with zero `QuotaReserved` logs, Account A's `remainingBudgetWei` untouched, and the sender paying gas directly.",
+    ),
+    summarizeGroup(
+      "Boundary #2 — Revert-Drain Prevention & Fee Attribution (`B2_APP_REVERT_ATTRIBUTION`, `B3_SELF_PAID_DIRECT_WILLPAY`)",
+      ["B2_APP_REVERT_ATTRIBUTION", "B3_SELF_PAID_DIRECT_WILLPAY"],
+      "Preflight flagged `ReferenceApp.run(0)` as `BLOCK (REVERT-DRAIN RISK)` even though `willPay` returned `true`. On-chain execution proved the revert still deducted Account A's sponsor quota and billed the sponsor vault (`senderOrdinaryDeltaWei == 0`), contrasted against self-paid EIP-1559 tx `B3_SELF_PAID_DIRECT_WILLPAY`.",
+    ),
+    summarizeGroup(
+      "Clean Control Transaction (`B4_ACCOUNT_B_CONTROL`)",
+      ["B4_ACCOUNT_B_CONTROL"],
+      "Account B executed a clean sponsored `0x53` call to `ReferenceApp.run(1)` with `0 PROS` sender balance deduction, proving Account B's quota remained isolated from all A/C experiments.",
+    ),
+  ].join("\n");
+
   return `# Submission Boundary & Fee Attribution Proof — \`pharos-sponsor-guard\`
 
 - **Track:** Track 2 — Reusable Preflight Guard, Fee-Attribution Parser & Pool Monitor (CLI + TypeScript SDK)
@@ -1115,16 +1186,9 @@ ${rows}
 | :--- | :--- | ---: | ---: | ---: | ---: |
 ${quotaRows || "| *(dry-run — no keys loaded)* | - | - | - | - | - |"}
 
-## 3. What Each Boundary Proves
+## 3. Observed Boundary Outcomes
 
-1. **Boundary #1 — Identity & Call Isolation (\`A1_IDENTITY_SPOOF\`, \`A2_CALL_ISOLATION\`):**
-   - Preflight Guard catches both Account C's spoofed \`payerData\` (\`InsufficientBudget\`) and Account A's tampered \`value = 1 wei\` (\`NonZeroValue\`) before broadcast.
-   - On-chain execution confirms \`ChallengeSponsor.willPay\` declines both, zero \`QuotaReserved\` events are emitted, Account A's \`remainingBudgetWei\` is untouched, and the sender pays gas directly.
-2. **Boundary #2 — Revert-Drain Prevention & Fee Attribution (\`B2_APP_REVERT_ATTRIBUTION\`, \`B3_SELF_PAID_DIRECT_WILLPAY\`):**
-   - Preflight Guard flags \`ReferenceApp.run(0)\` as \`BLOCK (REVERT-DRAIN RISK)\` even though \`ChallengeSponsor.willPay\` returns \`true\`.
-   - On-chain execution proves the revert still deducts Account A's sponsor quota and bills the sponsor vault (\`senderOrdinaryDeltaWei == 0\`), contrasted directly against self-paid EIP-1559 tx \`B3_SELF_PAID_DIRECT_WILLPAY\`.
-3. **Clean Control Transaction (\`B4_ACCOUNT_B_CONTROL\`):**
-   - Account B executes a clean sponsored \`0x53\` call to \`ReferenceApp.run(1)\` with \`0 PROS\` sender balance deduction, proving Account B's quota remained isolated from all A/C experiments.
+${boundarySummaryLines}
 
 ## 4. Independent Reproduction Commands
 

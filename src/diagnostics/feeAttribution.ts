@@ -26,6 +26,7 @@ export type FeeClassification =
   | "SPONSORED_SUCCESS"
   | "SPONSORED_APP_REVERT"
   | "SPONSOR_DECLINED_SENDER_PAID"
+  | "SPONSORED_UNRESOLVED"
   | "SELF_PAID_DIRECT"
   | "REJECTED_NOT_INCLUDED";
 
@@ -50,7 +51,7 @@ export interface FeeAttributionResult {
   to: Address | null;
   payer: Address | null;
   sponsorApproved: boolean | null;
-  feeBearer: "SPONSOR_VAULT" | "SENDER_ORDINARY_BALANCE" | "NONE";
+  feeBearer: "SPONSOR_VAULT" | "SENDER_ORDINARY_BALANCE" | "UNRESOLVED" | "NONE";
   valueWei: bigint;
   gasUsed: bigint;
   effectiveGasPriceWei: bigint;
@@ -230,6 +231,7 @@ export async function attributeTransactionFee(
 
   // Distinguish SPONSORED_APP_REVERT (willPay returned true; sponsor paid gas)
   // from SPONSOR_DECLINED_SENDER_PAID (willPay returned false; included with status=0, sender paid gas!)
+  // When historical state is pruned and no logs/snapshots exist, report SPONSORED_UNRESOLVED rather than guessing.
   let sponsorApproved: boolean | null = null;
   if (isSponsored) {
     if (statusOk) {
@@ -240,7 +242,8 @@ export async function attributeTransactionFee(
       (senderOrdinaryDeltaWei !== null &&
         totalFeeWei > 0n &&
         senderOrdinaryDeltaWei === -totalFeeWei) ||
-      (quotaUnchanged && !hasPayerApprovalLog)
+      (quotaUnchanged && !hasPayerApprovalLog) ||
+      (payerVaultDeltaWei === 0n && totalFeeWei > 0n && !hasPayerApprovalLog)
     ) {
       sponsorApproved = false;
     } else if (
@@ -258,17 +261,25 @@ export async function attributeTransactionFee(
       ? "SPONSORED_SUCCESS"
       : sponsorApproved === false
         ? "SPONSOR_DECLINED_SENDER_PAID"
-        : "SPONSORED_APP_REVERT";
+        : sponsorApproved === true
+          ? "SPONSORED_APP_REVERT"
+          : "SPONSORED_UNRESOLVED";
 
   const feeBearer: FeeAttributionResult["feeBearer"] =
     classification === "SPONSORED_SUCCESS" ||
     classification === "SPONSORED_APP_REVERT"
       ? "SPONSOR_VAULT"
-      : "SENDER_ORDINARY_BALANCE";
+      : classification === "SPONSORED_UNRESOLVED"
+        ? "UNRESOLVED"
+        : "SENDER_ORDINARY_BALANCE";
 
   const notes: string[] = [];
   if (isSponsored) {
-    if (classification === "SPONSOR_DECLINED_SENDER_PAID") {
+    if (classification === "SPONSORED_UNRESOLVED") {
+      notes.push(
+        `Type 0x53 tx reverted (status=0, fee=${formatEther(totalFeeWei)} PROS = ${gasUsed} gas @ ${formatGwei(effectiveGasPriceWei)} gwei), but fee bearer is UNRESOLVED: no payer approval log was emitted and historical N-1/N balances were unavailable (pass prePostSnapshot or use an archive RPC to distinguish sponsor-billed revert from execution-time decline).`,
+      );
+    } else if (classification === "SPONSOR_DECLINED_SENDER_PAID") {
       notes.push(
         `Type 0x53 tx declined by sponsor ${payer ?? "unknown"} at execution (status=0): per Atlantic v0.19.0 rules, tx is still included and SENDER ${sender} paid ${formatEther(totalFeeWei)} PROS (${gasUsed} gas @ ${formatGwei(effectiveGasPriceWei)} gwei).`,
       );

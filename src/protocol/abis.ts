@@ -270,6 +270,11 @@ export const CHALLENGE_SPONSOR_ABI = [
 
 export const REFERENCE_APP_ABI = [
   {
+    type: "error",
+    name: "ZeroInput",
+    inputs: [],
+  },
+  {
     type: "function",
     name: "run",
     stateMutability: "pure",

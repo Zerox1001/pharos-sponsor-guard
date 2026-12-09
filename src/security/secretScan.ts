@@ -10,6 +10,8 @@ export interface SecretScanResult {
   passed: boolean;
   filesScanned: number;
   findings: SecretFinding[];
+  /** Non-blocking warnings for standalone 64-hex strings outside known tx-hash / test-vector files. */
+  warnings: SecretFinding[];
 }
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "coverage"]);
@@ -31,6 +33,17 @@ const TEXT_EXTS = new Set([
 
 const HARDCODED_KEY_ASSIGNMENT =
   /(PRIVATE_KEY_[A-Z0-9_]*|ACCOUNT_[A-Z0-9_]*_PRIVATE_KEY|MICRO_POOL_[A-Z0-9_]*_KEY)\s*[:=]\s*["']?(0x)?[0-9a-fA-F]{64}["']?/;
+
+const STANDALONE_HEX_64 = /\b0x[0-9a-fA-F]{64}\b/g;
+
+/** Files expected to contain legitimate 32-byte hashes, digests, or test vectors. */
+const HEX_WARNING_ALLOWLIST_PATHS = [
+  /^reports\//,
+  /^tests\//,
+  /^SUBMISSION_PROOF\.md$/,
+  /^README\.md$/,
+  /^src\/protocol\/constants\.ts$/,
+];
 
 function isTextCandidate(name: string): boolean {
   if (name.startsWith(".env.")) return true;
@@ -74,6 +87,7 @@ export async function scanWorkspaceForSecrets(
 ): Promise<SecretScanResult> {
   const configuredSecrets = await loadLocalEnvSecrets(rootDir);
   const findings: SecretFinding[] = [];
+  const warnings: SecretFinding[] = [];
   let filesScanned = 0;
 
   async function walk(dir: string): Promise<void> {
@@ -108,6 +122,29 @@ export async function scanWorkspaceForSecrets(
           file: relPath,
           reason: "Contains hardcoded 32-byte PRIVATE_KEY hex assignment",
         });
+      } else if (
+        !HEX_WARNING_ALLOWLIST_PATHS.some((re) => re.test(relPath)) &&
+        STANDALONE_HEX_64.test(content)
+      ) {
+        STANDALONE_HEX_64.lastIndex = 0;
+        // Ignore obvious explorer tx links or secp256k1 curve constants
+        const matches = content.match(STANDALONE_HEX_64) ?? [];
+        const suspicious = matches.filter((m) => {
+          if (/^0x0{63}[01]$/i.test(m)) return false;
+          const idx = content.indexOf(m);
+          const ctx = content.slice(Math.max(0, idx - 40), idx).toLowerCase();
+          return (
+            !ctx.includes("/tx/") &&
+            !ctx.includes("secp256k1") &&
+            !ctx.includes("0xa444f5e9")
+          );
+        });
+        if (suspicious.length > 0) {
+          warnings.push({
+            file: relPath,
+            reason: `Contains ${suspicious.length} standalone 32-byte hex literal(s) outside allowlisted proof/test files — verify none is a private key`,
+          });
+        }
       }
     }
   }
@@ -118,5 +155,6 @@ export async function scanWorkspaceForSecrets(
     passed: findings.length === 0,
     filesScanned,
     findings,
+    warnings,
   };
 }

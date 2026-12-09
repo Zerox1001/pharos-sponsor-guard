@@ -1,7 +1,7 @@
 # Pharos Sponsor Guard (`pharos-sponsor-guard`)
 
 > **Track 2 Submission — Build Gasless on Pharos: Developer Challenge (Atlantic Testnet v0.19.0)**  
-> A reusable TypeScript CLI & SDK providing a **6-stage `0x53` Preflight Guard**, **Receipt Fee-Attribution & Settlement Reconciler**, **SponsorRegistry Pool Monitor**, and **1-Command On-Chain Boundary Verifier** (with `SUBMISSION_PROOF.md` generator).
+> On Pharos Atlantic, two completely different `0x53` failures produce identical `status = 0x0` receipts: an **app-level revert where the sponsor still pays gas and burns quota** vs. an **execution-time sponsor decline where the sender pays gas**. `pharos-sponsor-guard` is a reusable TypeScript CLI & SDK that **prevents revert-drains before broadcast**, **accurately attributes who paid gas after inclusion** (never guessing when historical state is pruned), and **monitors `SponsorRegistry` vaults against the protocol water-level cutoff** (`20B gas × maxGasPriceOf`).
 
 ---
 

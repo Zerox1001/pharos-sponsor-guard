@@ -204,9 +204,14 @@ program
     await runOnce();
     if (opts.watch) {
       const ms = Math.max(3, Number(opts.interval)) * 1000;
-      setInterval(() => {
-        runOnce().catch((e) => console.error("Monitor poll error:", e));
-      }, ms);
+      while (true) {
+        await new Promise((r) => setTimeout(r, ms));
+        try {
+          await runOnce();
+        } catch (e) {
+          console.error("Monitor poll error:", e);
+        }
+      }
     }
   });
 
@@ -368,8 +373,11 @@ program
       printJson(result);
     } else if (result.passed) {
       console.log(
-        `SECRET_SCAN PASS: 0 leaked secrets across ${result.filesScanned} tracked files.`,
+        `SECRET_SCAN PASS: 0 leaked secrets across ${result.filesScanned} tracked files (${result.warnings.length} warning(s)).`,
       );
+      for (const w of result.warnings) {
+        console.warn(`  [WARN] ${w.file}: ${w.reason}`);
+      }
     } else {
       console.error(
         `SECRET_SCAN FAIL: ${result.findings.length} potential leak(s) found:`,

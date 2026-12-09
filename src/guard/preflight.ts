@@ -1,7 +1,9 @@
 import {
+  decodeErrorResult,
   formatEther,
   formatGwei,
   getAddress,
+  type Abi,
   type Address,
   type Hex,
   type PublicClient,
@@ -9,6 +11,7 @@ import {
 import {
   CHALLENGE_DECISION_NAMES,
   CHALLENGE_SPONSOR_ABI,
+  REFERENCE_APP_ABI,
   SPONSOR_REGISTRY_ABI,
 } from "../protocol/abis.js";
 import {
@@ -59,6 +62,8 @@ export interface PreflightOptions {
   sponsorRegistry?: Address;
   /** Gas buffer multiplier percentage applied on top of eth_estimateGas (default: 125 = +25%). */
   gasBufferPercent?: number;
+  /** Optional target contract ABI used to decode custom Solidity revert errors (e.g. ZeroInput()). */
+  targetAbi?: Abi;
 }
 
 /**
@@ -79,6 +84,7 @@ export async function runPreflightGuard(
     sender: rawSender,
     sponsorRegistry = ATLANTIC_CONTRACTS.sponsorRegistry,
     gasBufferPercent = 125,
+    targetAbi,
   } = options;
 
   const sender = getAddress(rawSender);
@@ -460,7 +466,7 @@ export async function runPreflightGuard(
         id: "body_simulation",
         label: "Target Body Execution Simulation (Revert-Drain Guard)",
         severity: "FAIL",
-        summary: `REVERT-DRAIN RISK: Target call reverts (${extractRevertReason(callErr)}). On Pharos 0x53, an included app-level revert STILL consumes sponsor quota and charges gas to the payer!`,
+        summary: `REVERT-DRAIN RISK: Target call reverts (${extractRevertReason(callErr, targetAbi)}). On Pharos 0x53, an included app-level revert STILL consumes sponsor quota and charges gas to the payer!`,
       });
     }
   } else {
@@ -494,7 +500,68 @@ export async function runPreflightGuard(
   };
 }
 
-function extractRevertReason(err: unknown): string {
+function findRevertHexData(err: unknown): Hex | null {
+  if (!err || typeof err !== "object") return null;
+  const visited = new Set<unknown>();
+  let curr: unknown = err;
+  while (curr && typeof curr === "object" && !visited.has(curr)) {
+    visited.add(curr);
+    const e = curr as {
+      data?: unknown;
+      cause?: unknown;
+      details?: string;
+      message?: string;
+    };
+    if (typeof e.data === "string" && /^0x[0-9a-fA-F]{8,}$/.test(e.data)) {
+      return e.data as Hex;
+    }
+    if (e.data && typeof e.data === "object") {
+      const nested = (e.data as { data?: unknown }).data;
+      if (typeof nested === "string" && /^0x[0-9a-fA-F]{8,}$/.test(nested)) {
+        return nested as Hex;
+      }
+    }
+    const text = e.details || e.message || "";
+    const match = text.match(/0x[0-9a-fA-F]{8,}/);
+    if (match) return match[0] as Hex;
+    curr = e.cause;
+  }
+  return null;
+}
+
+const DEFAULT_ERROR_ABIS: readonly Abi[] = [
+  REFERENCE_APP_ABI as unknown as Abi,
+  CHALLENGE_SPONSOR_ABI as unknown as Abi,
+];
+
+export function extractRevertReason(err: unknown, targetAbi?: Abi): string {
+  const revertData = findRevertHexData(err);
+  if (revertData && revertData !== "0x") {
+    const abis: Abi[] = targetAbi
+      ? [targetAbi, ...DEFAULT_ERROR_ABIS]
+      : [...DEFAULT_ERROR_ABIS];
+    for (const abi of abis) {
+      try {
+        const decoded = decodeErrorResult({ abi, data: revertData });
+        const args = decoded.args?.length
+          ? decoded.args.map((a) => String(a)).join(", ")
+          : "";
+        return `${decoded.errorName}(${args})`;
+      } catch {
+        // Try next ABI
+      }
+    }
+    // Standard Error(string) / Panic(uint256) fallback via empty ABI
+    try {
+      const decoded = decodeErrorResult({ abi: [], data: revertData });
+      const args = decoded.args?.length
+        ? decoded.args.map((a) => String(a)).join(", ")
+        : "";
+      return `${decoded.errorName}(${args})`;
+    } catch {
+      return `custom error ${revertData.slice(0, 10)}`;
+    }
+  }
   if (err && typeof err === "object") {
     const e = err as { shortMessage?: string; details?: string; message?: string };
     return e.shortMessage || e.details || e.message || String(err);

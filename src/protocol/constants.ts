@@ -33,6 +33,14 @@ export const SECP256K1_HALF_N = SECP256K1_N / 2n;
 /** Contract payer authorization gas cap: min(G, 20,000,000). */
 export const MAX_WILL_PAY_GAS_CAP = 20_000_000n;
 
+/**
+ * Pharos Atlantic SponsorRegistry water-level multiplier in gas units:
+ * waterLevelWei = ATLANTIC_WATER_LEVEL_GAS_UNITS * maxGasPriceOf(payer)
+ * (e.g., 200 PROS at a 10 gwei cap, 400 PROS at a 20 gwei cap).
+ * A payer whose lockedBalance falls below this line is rejected with TX_SPONSOR_BELOW_WATER_LEVEL.
+ */
+export const ATLANTIC_WATER_LEVEL_GAS_UNITS = 20_000_000_000n;
+
 /** ERC-165 interface IDs probed by SponsorRegistry on contract deposits/top-ups. */
 export const INTERFACE_IDS = {
   IERC165: "0x01ffc9a7" as Hex,
