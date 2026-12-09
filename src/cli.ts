@@ -1,0 +1,389 @@
+#!/usr/bin/env node
+import "dotenv/config";
+import { Command } from "commander";
+import { formatEther, formatGwei, getAddress, type Address, type Hex } from "viem";
+import { attributeTransactionFee } from "./diagnostics/feeAttribution.js";
+import { runPreflightGuard } from "./guard/preflight.js";
+import {
+  formatPoolSnapshotText,
+  snapshotSponsorPools,
+} from "./monitor/poolMonitor.js";
+import { CHALLENGE_SPONSOR_ABI } from "./protocol/abis.js";
+import { ATLANTIC_CONTRACTS, PHAROS_ATLANTIC } from "./protocol/constants.js";
+import { decodeSponsoredTx, recoverSender } from "./protocol/tx0x53.js";
+import { createPharosClient } from "./rpc/client.js";
+import { scanWorkspaceForSecrets } from "./security/secretScan.js";
+import { runBoundaryVerification } from "./verify/runner.js";
+
+const program = new Command();
+
+program
+  .name("pharos-sponsor-guard")
+  .description(
+    "Preflight guard, receipt fee-attribution parser, sponsor pool monitor, and boundary verifier for Pharos 0x53 sponsored transactions.",
+  )
+  .version("1.0.0");
+
+function printJson(obj: unknown): void {
+  console.log(
+    JSON.stringify(obj, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2),
+  );
+}
+
+// ── 1. preflight ────────────────────────────────────────────────────────────
+program
+  .command("preflight")
+  .description(
+    "Run 6-stage preflight guard on a candidate 0x53 sponsored transaction before broadcast",
+  )
+  .requiredOption("--sender <address>", "Sender address")
+  .requiredOption("--to <address>", "Target contract address")
+  .option("--data <hex>", "Calldata hex", "0x")
+  .option("--value <wei>", "Value in wei", "0")
+  .option(
+    "--payer <address>",
+    "Sponsor payer address",
+    process.env.CHALLENGE_SPONSOR_ADDRESS ||
+      process.env.TARGETED_SPONSOR_ADDRESS ||
+      ATLANTIC_CONTRACTS.challengeSponsor,
+  )
+  .option("--payer-data <hex>", "Contract payerData or 65-byte EOA sig", "0x")
+  .option("--gas-limit <gas>", "Gas limit", "150000")
+  .option("--max-fee <wei>", "maxFeePerGas in wei (defaults to 1.2x baseFee + 1 gwei)")
+  .option("--max-priority-fee <wei>", "maxPriorityFeePerGas in wei", "0")
+  .option("--nonce <n>", "Sender nonce (defaults to latest on-chain nonce)")
+  .option("--rpc <url>", "RPC URL")
+  .option("--json", "Output JSON", false)
+  .action(async (opts) => {
+    const client = createPharosClient(opts.rpc);
+    const sender = getAddress(opts.sender);
+    const [latestNonce, block] = await Promise.all([
+      client.getTransactionCount({ address: sender, blockTag: "latest" }),
+      client.getBlock({ blockTag: "latest" }),
+    ]);
+    const baseFee = block.baseFeePerGas ?? 1_000_000_000n;
+    const maxPriority = BigInt(opts.maxPriorityFee);
+    const maxFee = opts.maxFee
+      ? BigInt(opts.maxFee)
+      : (baseFee * 12n) / 10n + 1_000_000_000n;
+
+    const report = await runPreflightGuard({
+      client,
+      sender,
+      tx: {
+        chainId: PHAROS_ATLANTIC.chainId,
+        nonce: opts.nonce !== undefined ? BigInt(opts.nonce) : BigInt(latestNonce),
+        maxPriorityFeePerGas: maxPriority,
+        maxFeePerGas: maxFee,
+        gasLimit: BigInt(opts.gasLimit),
+        to: getAddress(opts.to),
+        value: BigInt(opts.value),
+        data: opts.data as Hex,
+        accessList: [],
+        payer: getAddress(opts.payer),
+        payerData: opts.payerData as Hex,
+      },
+    });
+
+    if (opts.json) {
+      printJson(report);
+    } else {
+      console.log(
+        `\n=== Preflight Verdict: ${report.verdict} (${report.payerKind} payer ${report.payer}) ===`,
+      );
+      console.log(
+        `Sender: ${report.sender} | Intrinsic Gas: ${report.intrinsicGas} | Worst-case Liability: ${formatEther(report.worstCaseSponsorLiabilityWei)} PROS`,
+      );
+      if (report.recommendedGasLimit) {
+        console.log(`Recommended Gas Limit (+25% buffer): ${report.recommendedGasLimit}`);
+      }
+      console.log("");
+      for (const c of report.checks) {
+        console.log(`[${c.severity}] ${c.label}`);
+        console.log(`       ${c.summary}`);
+      }
+    }
+
+    if (report.verdict === "BLOCK") {
+      process.exitCode = 1;
+    }
+  });
+
+// ── 2. attribute ────────────────────────────────────────────────────────────
+program
+  .command("attribute")
+  .description(
+    "Parse receipts and N-1 vs N balances to attribute who paid gas for one or more tx hashes",
+  )
+  .argument("<txHashes...>", "One or more transaction hashes")
+  .option("--rpc <url>", "RPC URL")
+  .option(
+    "--registry <address>",
+    "SponsorRegistry address",
+    process.env.SPONSOR_REGISTRY_ADDRESS || ATLANTIC_CONTRACTS.sponsorRegistry,
+  )
+  .option("--json", "Output JSON", false)
+  .action(async (txHashes: string[], opts) => {
+    const client = createPharosClient(opts.rpc);
+    const results = [];
+    for (const hash of txHashes) {
+      const res = await attributeTransactionFee(
+        client,
+        hash as Hex,
+        getAddress(opts.registry),
+      );
+      results.push(res);
+      if (!opts.json) {
+        console.log(`\n=== ${res.txHash} ===`);
+        console.log(`Classification: ${res.classification} (status=${res.status}, type=${res.txType ?? "n/a"})`);
+        console.log(`Fee Bearer:     ${res.feeBearer}`);
+        console.log(
+          `Gas & Fee:      ${res.gasUsed} gas @ ${formatGwei(res.effectiveGasPriceWei)} gwei = ${formatEther(res.totalFeeWei)} PROS`,
+        );
+        console.log(
+          `Sender Delta:   ${res.senderOrdinaryDeltaWei !== null ? formatEther(res.senderOrdinaryDeltaWei) : "n/a"} PROS`,
+        );
+        console.log(
+          `Vault Delta:    ${res.payerVaultDeltaWei !== null ? formatEther(res.payerVaultDeltaWei) : "n/a"} PROS`,
+        );
+        console.log(`Explorer:       ${res.explorerUrl}`);
+        for (const n of res.reconciliationNotes) {
+          console.log(`  * ${n}`);
+        }
+      }
+    }
+    if (opts.json) printJson(results);
+  });
+
+// ── 3. monitor ──────────────────────────────────────────────────────────────
+program
+  .command("monitor")
+  .description(
+    "Monitor SponsorRegistry vault balances, pending withdrawals, and tx runway",
+  )
+  .option(
+    "--sponsors <addresses>",
+    "Comma-separated sponsor addresses (defaults to ChallengeSponsor, TargetedSponsor & FaucetSponsor)",
+  )
+  .option("--rpc <url>", "RPC URL")
+  .option("--watch", "Continuously poll", false)
+  .option("--interval <seconds>", "Polling interval in seconds", "15")
+  .option("--json", "Output JSON", false)
+  .action(async (opts) => {
+    const client = createPharosClient(opts.rpc);
+    const sponsors: Array<{ address: Address; label?: string }> = opts.sponsors
+      ? opts.sponsors
+          .split(",")
+          .map((s: string) => ({ address: getAddress(s.trim()) }))
+      : [
+          {
+            address: ATLANTIC_CONTRACTS.challengeSponsor,
+            label: "ChallengeSponsor",
+          },
+          {
+            address: ATLANTIC_CONTRACTS.targetedSponsor,
+            label: "TargetedSponsor",
+          },
+          {
+            address: ATLANTIC_CONTRACTS.faucetSponsor,
+            label: "FaucetSponsor",
+          },
+        ];
+
+    const runOnce = async () => {
+      const snaps = await snapshotSponsorPools({ client, sponsors });
+      if (opts.json) {
+        printJson(snaps);
+      } else {
+        for (const s of snaps) {
+          console.log("\n" + formatPoolSnapshotText(s));
+        }
+      }
+    };
+
+    await runOnce();
+    if (opts.watch) {
+      const ms = Math.max(3, Number(opts.interval)) * 1000;
+      setInterval(() => {
+        runOnce().catch((e) => console.error("Monitor poll error:", e));
+      }, ms);
+    }
+  });
+
+// ── 4. decode ───────────────────────────────────────────────────────────────
+program
+  .command("decode")
+  .description("Decode a raw EIP-2718 0x53 signed transaction envelope and recover sender")
+  .argument("<rawHex>", "Raw 0x53 transaction hex")
+  .action(async (rawHex: string) => {
+    const decoded = decodeSponsoredTx(rawHex as Hex);
+    const sender = await recoverSender(decoded);
+    printJson({ sender, ...decoded });
+  });
+
+// ── 5. verify ───────────────────────────────────────────────────────────────
+program
+  .command("verify")
+  .description(
+    "Run the full on-chain boundary verification suite (Cases A, B, Account B control, optional Bonus C) and write submission reports",
+  )
+  .option("--dry-run", "Run read-only snapshots and preflight checks without broadcasting", false)
+  .option("--rpc <url>", "RPC URL")
+  .option("--out-md <path>", "Markdown report path", "reports/verification-report.md")
+  .option("--out-json <path>", "JSON report path", "reports/verification-report.json")
+  .option("--out-proof <path>", "Submission proof markdown path", "SUBMISSION_PROOF.md")
+  .action(async (opts) => {
+    const rpcUrl =
+      opts.rpc || process.env.PHAROS_RPC_URL || PHAROS_ATLANTIC.publicRpcUrl;
+    const client = createPharosClient(rpcUrl);
+
+    const normalizeKey = (raw?: string): Hex | undefined => {
+      if (!raw || !raw.trim()) return undefined;
+      const trimmed = raw.trim();
+      return (trimmed.startsWith("0x") ? trimmed : `0x${trimmed}`) as Hex;
+    };
+
+    const report = await runBoundaryVerification({
+      client,
+      rpcUrl,
+      sponsorRegistry: process.env.SPONSOR_REGISTRY_ADDRESS as Address | undefined,
+      challengeSponsor: process.env.CHALLENGE_SPONSOR_ADDRESS as Address | undefined,
+      targetedSponsor: process.env.TARGETED_SPONSOR_ADDRESS as Address | undefined,
+      faucetSponsor: process.env.FAUCET_SPONSOR_ADDRESS as Address | undefined,
+      targetApp: process.env.TARGET_APP_ADDRESS
+        ? (process.env.TARGET_APP_ADDRESS as Address)
+        : undefined,
+      targetValidCalldata: process.env.TARGET_VALID_CALLDATA
+        ? (process.env.TARGET_VALID_CALLDATA as Hex)
+        : undefined,
+      targetRevertCalldata: process.env.TARGET_REVERT_CALLDATA
+        ? (process.env.TARGET_REVERT_CALLDATA as Hex)
+        : undefined,
+      accountAPrivateKey: normalizeKey(
+        process.env.ACCOUNT_A_PRIVATE_KEY || process.env.PRIVATE_KEY_A,
+      ),
+      accountBPrivateKey: normalizeKey(
+        process.env.ACCOUNT_B_PRIVATE_KEY || process.env.PRIVATE_KEY_B,
+      ),
+      accountCPrivateKey: normalizeKey(
+        process.env.ACCOUNT_C_PRIVATE_KEY || process.env.PRIVATE_KEY_C,
+      ),
+      microPoolSponsor: process.env.MICRO_POOL_SPONSOR_ADDRESS
+        ? (process.env.MICRO_POOL_SPONSOR_ADDRESS as Address)
+        : undefined,
+      microPoolAccount1Key: normalizeKey(
+        process.env.MICRO_POOL_ACCOUNT_1_PRIVATE_KEY,
+      ),
+      microPoolAccount2Key: normalizeKey(
+        process.env.MICRO_POOL_ACCOUNT_2_PRIVATE_KEY,
+      ),
+      dryRun: Boolean(opts.dryRun),
+      reportMarkdownPath: opts.outMd,
+      reportJsonPath: opts.outJson,
+      submissionProofPath: opts.outProof,
+    });
+
+    console.log(
+      `\nVerification (${report.mode}) complete: ${report.summary.passedCases}/${report.summary.totalCases} cases passed.`,
+    );
+    console.log(`Markdown report:  ${opts.outMd}`);
+    console.log(`JSON report:      ${opts.outJson}`);
+    console.log(`Submission proof: ${opts.outProof}`);
+  });
+
+// ── 6. budget ───────────────────────────────────────────────────────────────
+program
+  .command("budget")
+  .description(
+    "Read ChallengeSponsor remainingBudgetWei and ordinary PROS balance for one or more wallet addresses",
+  )
+  .argument("<addresses...>", "One or more wallet addresses")
+  .option(
+    "--sponsor <address>",
+    "ChallengeSponsor-compatible contract address",
+    process.env.CHALLENGE_SPONSOR_ADDRESS || ATLANTIC_CONTRACTS.challengeSponsor,
+  )
+  .option("--rpc <url>", "RPC URL")
+  .option("--json", "Output JSON", false)
+  .action(async (addresses: string[], opts) => {
+    const client = createPharosClient(opts.rpc);
+    const sponsor = getAddress(opts.sponsor);
+    const block = await client.getBlock({ blockTag: "latest" });
+    const rows = [];
+    for (const rawAddr of addresses) {
+      const address = getAddress(rawAddr);
+      const [nonce, ordinaryBalanceWei, remainingBudgetWei, granted] =
+        await Promise.all([
+          client.getTransactionCount({ address, blockTag: "latest" }),
+          client.getBalance({ address, blockTag: "latest" }),
+          client.readContract({
+            address: sponsor,
+            abi: CHALLENGE_SPONSOR_ABI,
+            functionName: "remainingBudgetWei",
+            args: [address],
+          }),
+          client
+            .readContract({
+              address: sponsor,
+              abi: CHALLENGE_SPONSOR_ABI,
+              functionName: "granted",
+              args: [address],
+            })
+            .catch(() => false),
+        ]);
+      rows.push({
+        address,
+        blockNumber: block.number,
+        nonce,
+        ordinaryBalanceWei,
+        ordinaryBalancePros: formatEther(ordinaryBalanceWei),
+        remainingBudgetWei,
+        remainingBudgetPros: formatEther(remainingBudgetWei),
+        granted,
+      });
+    }
+    if (opts.json) {
+      printJson(rows);
+    } else {
+      console.log(`\nChallengeSponsor (${sponsor}) @ block #${block.number}:`);
+      for (const r of rows) {
+        console.log(
+          `  ${r.address} | nonce=${r.nonce} | balance=${r.ordinaryBalancePros} PROS | budget=${r.remainingBudgetPros} PROS (granted=${r.granted})`,
+        );
+      }
+    }
+  });
+
+// ── 7. secret-scan ──────────────────────────────────────────────────────────
+program
+  .command("secret-scan")
+  .description(
+    "Scan workspace files (excluding .env and node_modules) for leaked private keys before committing or submitting",
+  )
+  .option("--dir <path>", "Root directory to scan", process.cwd())
+  .option("--json", "Output JSON", false)
+  .action(async (opts) => {
+    const result = await scanWorkspaceForSecrets(opts.dir);
+    if (opts.json) {
+      printJson(result);
+    } else if (result.passed) {
+      console.log(
+        `SECRET_SCAN PASS: 0 leaked secrets across ${result.filesScanned} tracked files.`,
+      );
+    } else {
+      console.error(
+        `SECRET_SCAN FAIL: ${result.findings.length} potential leak(s) found:`,
+      );
+      for (const f of result.findings) {
+        console.error(`  - ${f.file}: ${f.reason}`);
+      }
+    }
+    if (!result.passed) {
+      process.exitCode = 1;
+    }
+  });
+
+program.parseAsync(process.argv).catch((err) => {
+  console.error("Error:", err instanceof Error ? err.message : err);
+  process.exit(1);
+});

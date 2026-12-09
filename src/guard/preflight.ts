@@ -1,0 +1,503 @@
+import {
+  formatEther,
+  formatGwei,
+  getAddress,
+  type Address,
+  type Hex,
+  type PublicClient,
+} from "viem";
+import {
+  CHALLENGE_DECISION_NAMES,
+  CHALLENGE_SPONSOR_ABI,
+  SPONSOR_REGISTRY_ABI,
+} from "../protocol/abis.js";
+import {
+  ATLANTIC_CONTRACTS,
+  MAX_WILL_PAY_GAS_CAP,
+} from "../protocol/constants.js";
+import {
+  buildPaymentContext,
+  decodeWillPayReturn,
+  encodeWillPayCalldata,
+} from "../protocol/paymentContext.js";
+import {
+  computeIntrinsicGas,
+  recoverEoaPayer,
+  validateSponsoredTxFields,
+  type SponsoredTxUnsigned,
+} from "../protocol/tx0x53.js";
+
+export type CheckSeverity = "PASS" | "WARN" | "FAIL";
+
+export interface PreflightCheck {
+  id: string;
+  label: string;
+  severity: CheckSeverity;
+  summary: string;
+  details?: Record<string, string | number | boolean>;
+}
+
+export type PreflightVerdict = "ALLOW" | "WARN" | "BLOCK";
+
+export interface PreflightReport {
+  verdict: PreflightVerdict;
+  timestamp: string;
+  chainId: bigint;
+  sender: Address;
+  payer: Address;
+  payerKind: "EOA" | "CONTRACT";
+  intrinsicGas: bigint;
+  recommendedGasLimit: bigint | null;
+  worstCaseSponsorLiabilityWei: bigint;
+  checks: PreflightCheck[];
+}
+
+export interface PreflightOptions {
+  client: PublicClient;
+  tx: SponsoredTxUnsigned;
+  sender: Address;
+  sponsorRegistry?: Address;
+  /** Gas buffer multiplier percentage applied on top of eth_estimateGas (default: 125 = +25%). */
+  gasBufferPercent?: number;
+}
+
+/**
+ * Runs a 6-stage preflight analysis on a candidate 0x53 sponsored transaction BEFORE broadcast:
+ *  1. 0x53 field bounds, fee ordering, and EIP-2028/0x53 intrinsic gas
+ *  2. Sender account state (nonce match, code/delegation check, ordinary balance >= value)
+ *  3. SponsorRegistry vault health (paused, lockedBalance > 0, withdraw_pending == 0)
+ *  4. Payer authorization (EOA 65-byte ECDSA recovery OR Contract `willPay(PaymentContext)` eth_call)
+ *  5. Target body simulation (`eth_call` revert-drain detection — warns that app reverts STILL burn sponsor quota!)
+ *  6. Gas sizing & Pharos refund-buffer safety check (`eth_estimateGas` + 25% buffer)
+ */
+export async function runPreflightGuard(
+  options: PreflightOptions,
+): Promise<PreflightReport> {
+  const {
+    client,
+    tx,
+    sender: rawSender,
+    sponsorRegistry = ATLANTIC_CONTRACTS.sponsorRegistry,
+    gasBufferPercent = 125,
+  } = options;
+
+  const sender = getAddress(rawSender);
+  const payer = getAddress(tx.payer);
+  const checks: PreflightCheck[] = [];
+
+  // ── 1. Payload shape, uint64 bounds, fee ordering, intrinsic gas ─────────
+  const fieldErrors = validateSponsoredTxFields(tx);
+  const intrinsicGas = computeIntrinsicGas(tx);
+
+  const [block, chainIdNum] = await Promise.all([
+    client.getBlock({ blockTag: "latest" }),
+    client.getChainId(),
+  ]);
+  const baseFeePerGas = block.baseFeePerGas ?? 0n;
+
+  if (BigInt(chainIdNum) !== tx.chainId) {
+    fieldErrors.push(
+      `chainId mismatch: tx=${tx.chainId}, rpc=${chainIdNum}`,
+    );
+  }
+  if (tx.maxFeePerGas < baseFeePerGas) {
+    fieldErrors.push(
+      `maxFeePerGas (${formatGwei(tx.maxFeePerGas)} gwei) < latest baseFee (${formatGwei(baseFeePerGas)} gwei)`,
+    );
+  }
+  if (tx.gasLimit < intrinsicGas) {
+    fieldErrors.push(
+      `gasLimit (${tx.gasLimit}) < intrinsic gas (${intrinsicGas}, includes payerData bytes)`,
+    );
+  }
+
+  checks.push({
+    id: "payload_bounds",
+    label: "0x53 Payload & Fee Invariants",
+    severity: fieldErrors.length === 0 ? "PASS" : "FAIL",
+    summary:
+      fieldErrors.length === 0
+        ? `Valid 14-field bounds; intrinsicGas=${intrinsicGas}, baseFee=${formatGwei(baseFeePerGas)} gwei`
+        : fieldErrors.join(" | "),
+    details: {
+      intrinsicGas: intrinsicGas.toString(),
+      baseFeePerGasWei: baseFeePerGas.toString(),
+      gasLimit: tx.gasLimit.toString(),
+    },
+  });
+
+  // ── 2. Sender state (nonce, code, ordinary balance for value) ────────────
+  const [senderNonce, senderCode, senderBalance] = await Promise.all([
+    client.getTransactionCount({ address: sender, blockTag: "latest" }),
+    client.getCode({ address: sender }),
+    client.getBalance({ address: sender }),
+  ]);
+
+  const senderIssues: string[] = [];
+  const senderWarnings: string[] = [];
+  if (BigInt(senderNonce) !== tx.nonce) {
+    senderWarnings.push(
+      `nonce mismatch: tx.nonce=${tx.nonce}, on-chain nonce=${senderNonce} (tx may be queued or stale)`,
+    );
+  }
+  // Per spec: sender MUST have empty code or EIP-7702 delegation code (0xef0100...)
+  const hasCode = Boolean(senderCode && senderCode !== "0x");
+  const isDelegated = Boolean(
+    senderCode && senderCode.toLowerCase().startsWith("0xef0100"),
+  );
+  if (hasCode && !isDelegated) {
+    senderIssues.push(
+      "sender has non-delegation contract code (0x53 requires empty code or EIP-7702 delegation)",
+    );
+  }
+  if (senderBalance < tx.value) {
+    senderIssues.push(
+      `sender ordinary balance (${formatEther(senderBalance)} PROS) < tx.value (${formatEther(tx.value)} PROS)`,
+    );
+  }
+
+  checks.push({
+    id: "sender_state",
+    label: "Sender Nonce, Code & Value Balance",
+    severity:
+      senderIssues.length > 0
+        ? "FAIL"
+        : senderWarnings.length > 0
+          ? "WARN"
+          : "PASS",
+    summary:
+      senderIssues.length > 0
+        ? senderIssues.join(" | ")
+        : senderWarnings.length > 0
+          ? senderWarnings.join(" | ")
+          : `nonce=${senderNonce}, ordinaryBalance=${formatEther(senderBalance)} PROS`,
+    details: {
+      onChainNonce: senderNonce,
+      txNonce: tx.nonce.toString(),
+      ordinaryBalanceWei: senderBalance.toString(),
+      hasDelegationCode: isDelegated,
+    },
+  });
+
+  // ── 3. SponsorRegistry Vault Eligibility ─────────────────────────────────
+  const [payerCode, lockedBalance, withdrawal, registryPaused, vaultMaxGasPrice] =
+    await Promise.all([
+      client.getCode({ address: payer }),
+      client
+        .readContract({
+          address: sponsorRegistry,
+          abi: SPONSOR_REGISTRY_ABI,
+          functionName: "lockedBalanceOf",
+          args: [payer],
+        })
+        .catch(() => null),
+      client
+        .readContract({
+          address: sponsorRegistry,
+          abi: SPONSOR_REGISTRY_ABI,
+          functionName: "withdrawalOf",
+          args: [payer],
+        })
+        .catch(() => null),
+      client
+        .readContract({
+          address: sponsorRegistry,
+          abi: SPONSOR_REGISTRY_ABI,
+          functionName: "paused",
+        })
+        .catch(() => false),
+      client
+        .readContract({
+          address: sponsorRegistry,
+          abi: SPONSOR_REGISTRY_ABI,
+          functionName: "maxGasPriceOf",
+          args: [payer],
+        })
+        .catch(() => null),
+    ]);
+
+  const payerKind: "EOA" | "CONTRACT" =
+    payerCode && payerCode !== "0x" ? "CONTRACT" : "EOA";
+
+  const worstCaseSponsorLiabilityWei = tx.gasLimit * tx.maxFeePerGas;
+  const vaultFails: string[] = [];
+  const vaultWarns: string[] = [];
+
+  if (registryPaused) {
+    vaultFails.push("SponsorRegistry is currently paused");
+  }
+  if (lockedBalance === null) {
+    vaultWarns.push(
+      `Could not read lockedBalanceOf(${payer}) from SponsorRegistry ${sponsorRegistry}`,
+    );
+  } else {
+    if (lockedBalance === 0n) {
+      vaultFails.push("Payer SponsorRegistry lockedBalance is 0");
+    } else if (lockedBalance < worstCaseSponsorLiabilityWei) {
+      vaultFails.push(
+        `lockedBalance (${formatEther(lockedBalance)} PROS) < worst-case tx fee (${formatEther(worstCaseSponsorLiabilityWei)} PROS)`,
+      );
+    }
+  }
+  if (withdrawal && withdrawal[0] > 0n) {
+    vaultFails.push(
+      `Payer has pending withdrawal (${formatEther(withdrawal[0])} PROS); spec requires withdraw_pending_amount == 0`,
+    );
+  }
+  if (vaultMaxGasPrice !== null && vaultMaxGasPrice > 0n && tx.maxFeePerGas > vaultMaxGasPrice) {
+    vaultFails.push(
+      `tx.maxFeePerGas (${formatGwei(tx.maxFeePerGas)} gwei) exceeds SponsorRegistry maxGasPriceOf (${formatGwei(vaultMaxGasPrice)} gwei)`,
+    );
+  }
+
+  checks.push({
+    id: "vault_eligibility",
+    label: "SponsorRegistry Vault Eligibility",
+    severity:
+      vaultFails.length > 0
+        ? "FAIL"
+        : vaultWarns.length > 0
+          ? "WARN"
+          : "PASS",
+    summary:
+      vaultFails.length > 0
+        ? vaultFails.join(" | ")
+        : vaultWarns.length > 0
+          ? vaultWarns.join(" | ")
+          : `lockedBalance=${lockedBalance !== null ? formatEther(lockedBalance) : "?"} PROS, pendingWithdraw=0, maxGasPrice=${vaultMaxGasPrice !== null ? `${formatGwei(vaultMaxGasPrice)} gwei` : "n/a"}, paused=false`,
+    details: {
+      sponsorRegistry,
+      payerKind,
+      lockedBalanceWei: lockedBalance?.toString() ?? "unknown",
+      pendingWithdrawalWei: withdrawal ? withdrawal[0].toString() : "unknown",
+      vaultMaxGasPriceWei: vaultMaxGasPrice?.toString() ?? "unknown",
+      paused: Boolean(registryPaused),
+    },
+  });
+
+  // ── 4. Payer Authorization (EOA ECDSA vs Contract willPay) ───────────────
+  if (payerKind === "EOA") {
+    try {
+      const recovered = await recoverEoaPayer(tx, sender);
+      if (recovered.toLowerCase() === payer.toLowerCase()) {
+        checks.push({
+          id: "payer_auth",
+          label: "EOA Payer ECDSA Authorization",
+          severity: "PASS",
+          summary: `Valid 65-byte low-s signature recovering to payer ${payer}`,
+        });
+      } else {
+        checks.push({
+          id: "payer_auth",
+          label: "EOA Payer ECDSA Authorization",
+          severity: "FAIL",
+          summary: `Signature recovered to ${recovered}, expected payer ${payer}`,
+        });
+      }
+    } catch (err) {
+      checks.push({
+        id: "payer_auth",
+        label: "EOA Payer ECDSA Authorization",
+        severity: "FAIL",
+        summary: err instanceof Error ? err.message : String(err),
+      });
+    }
+  } else {
+    const ctx = buildPaymentContext(tx, sender);
+    const willPayData = encodeWillPayCalldata(ctx);
+    const remainingGas =
+      tx.gasLimit > intrinsicGas ? tx.gasLimit - intrinsicGas : 0n;
+    const authGasAllowance =
+      remainingGas < MAX_WILL_PAY_GAS_CAP ? remainingGas : MAX_WILL_PAY_GAS_CAP;
+
+    if (authGasAllowance <= 0n) {
+      checks.push({
+        id: "payer_auth",
+        label: "Contract Payer willPay(PaymentContext)",
+        severity: "FAIL",
+        summary: "No gas remaining after intrinsic gas for willPay call",
+      });
+    } else {
+      try {
+        const callRes = await client.call({
+          account: sender,
+          to: payer,
+          data: willPayData,
+          value: 0n,
+          gas: authGasAllowance,
+        });
+        const decoded = decodeWillPayReturn(callRes.data ?? "0x");
+        if (decoded.canonical && decoded.willing) {
+          checks.push({
+            id: "payer_auth",
+            label: "Contract Payer willPay(PaymentContext)",
+            severity: "PASS",
+            summary:
+              "willPay(PaymentContext) succeeded and returned canonical 32-byte true",
+            details: { authGasAllowance: authGasAllowance.toString() },
+          });
+        } else {
+          // Optional enrichment for ChallengeSponsor-compatible policies exposing checkPayment()
+          const preview = await client
+            .readContract({
+              address: payer,
+              abi: CHALLENGE_SPONSOR_ABI,
+              functionName: "checkPayment",
+              args: [ctx],
+            })
+            .catch(() => null);
+
+          let reason = decoded.reason ?? "willPay did not return canonical true";
+          const details: Record<string, string | number | boolean> = {};
+          if (preview) {
+            const [decisionIdx, reserveWei, remainingWei] = preview;
+            const decisionName =
+              CHALLENGE_DECISION_NAMES[decisionIdx] ?? `Code(${decisionIdx})`;
+            reason = `${reason} [policy checkPayment=${decisionName}, reserve=${formatEther(reserveWei)} PROS, remaining=${formatEther(remainingWei)} PROS]`;
+            details.policyDecision = decisionName;
+            details.reserveWei = reserveWei.toString();
+            details.remainingBudgetWei = remainingWei.toString();
+          }
+
+          checks.push({
+            id: "payer_auth",
+            label: "Contract Payer willPay(PaymentContext)",
+            severity: "FAIL",
+            summary: reason,
+            details: Object.keys(details).length > 0 ? details : undefined,
+          });
+        }
+      } catch (err) {
+        checks.push({
+          id: "payer_auth",
+          label: "Contract Payer willPay(PaymentContext)",
+          severity: "FAIL",
+          summary: `willPay reverted during simulation: ${extractRevertReason(err)}`,
+        });
+      }
+    }
+  }
+
+  // ── 5 & 6. Target Body Simulation (Revert-Drain Guard) & Gas Sizing ──────
+  let recommendedGasLimit: bigint | null = null;
+
+  if (tx.to !== null) {
+    try {
+      await client.call({
+        account: sender,
+        to: tx.to,
+        data: tx.data,
+        value: tx.value,
+      });
+
+      checks.push({
+        id: "body_simulation",
+        label: "Target Body Execution Simulation (Revert-Drain Guard)",
+        severity: "PASS",
+        summary: `eth_call to ${tx.to} succeeded with no application revert`,
+      });
+
+      try {
+        const estimated = await client.estimateGas({
+          account: sender,
+          to: tx.to,
+          data: tx.data,
+          value: tx.value,
+        });
+        // Add payerData calldata gas + headroom for willPay execution + Pharos refund buffer
+        const payerDataExtraGas =
+          computeIntrinsicGas(tx) -
+          computeIntrinsicGas({ ...tx, payerData: "0x" });
+        const willPayOverhead = payerKind === "CONTRACT" ? 65_000n : 0n;
+        const rawTotal = estimated + payerDataExtraGas + willPayOverhead;
+        recommendedGasLimit =
+          (rawTotal * BigInt(gasBufferPercent)) / 100n;
+
+        if (tx.gasLimit < rawTotal) {
+          checks.push({
+            id: "gas_sizing",
+            label: "Gas Limit & Pharos Refund Buffer",
+            severity: "FAIL",
+            summary: `gasLimit (${tx.gasLimit}) is below estimated total (${rawTotal}); high OOG risk that still drains sponsor quota. Recommended: ${recommendedGasLimit}`,
+            details: {
+              bodyEstimate: estimated.toString(),
+              recommendedGasLimit: recommendedGasLimit.toString(),
+            },
+          });
+        } else if (tx.gasLimit < recommendedGasLimit) {
+          checks.push({
+            id: "gas_sizing",
+            label: "Gas Limit & Pharos Refund Buffer",
+            severity: "WARN",
+            summary: `gasLimit (${tx.gasLimit}) is tight relative to Pharos's recommended +${gasBufferPercent - 100}% buffer (${recommendedGasLimit})`,
+            details: {
+              bodyEstimate: estimated.toString(),
+              recommendedGasLimit: recommendedGasLimit.toString(),
+            },
+          });
+        } else {
+          checks.push({
+            id: "gas_sizing",
+            label: "Gas Limit & Pharos Refund Buffer",
+            severity: "PASS",
+            summary: `gasLimit (${tx.gasLimit}) covers estimate (${rawTotal}) with >=${gasBufferPercent - 100}% buffer`,
+            details: {
+              bodyEstimate: estimated.toString(),
+              recommendedGasLimit: recommendedGasLimit.toString(),
+            },
+          });
+        }
+      } catch (estErr) {
+        checks.push({
+          id: "gas_sizing",
+          label: "Gas Limit & Pharos Refund Buffer",
+          severity: "WARN",
+          summary: `Could not estimate target gas: ${extractRevertReason(estErr)}`,
+        });
+      }
+    } catch (callErr) {
+      checks.push({
+        id: "body_simulation",
+        label: "Target Body Execution Simulation (Revert-Drain Guard)",
+        severity: "FAIL",
+        summary: `REVERT-DRAIN RISK: Target call reverts (${extractRevertReason(callErr)}). On Pharos 0x53, an included app-level revert STILL consumes sponsor quota and charges gas to the payer!`,
+      });
+    }
+  } else {
+    checks.push({
+      id: "body_simulation",
+      label: "Target Body Execution Simulation",
+      severity: "WARN",
+      summary: "Contract creation (to=null); skipping eth_call body simulation",
+    });
+  }
+
+  const hasFail = checks.some((c) => c.severity === "FAIL");
+  const hasWarn = checks.some((c) => c.severity === "WARN");
+  const verdict: PreflightVerdict = hasFail
+    ? "BLOCK"
+    : hasWarn
+      ? "WARN"
+      : "ALLOW";
+
+  return {
+    verdict,
+    timestamp: new Date().toISOString(),
+    chainId: tx.chainId,
+    sender,
+    payer,
+    payerKind,
+    intrinsicGas,
+    recommendedGasLimit,
+    worstCaseSponsorLiabilityWei,
+    checks,
+  };
+}
+
+function extractRevertReason(err: unknown): string {
+  if (err && typeof err === "object") {
+    const e = err as { shortMessage?: string; details?: string; message?: string };
+    return e.shortMessage || e.details || e.message || String(err);
+  }
+  return String(err);
+}
