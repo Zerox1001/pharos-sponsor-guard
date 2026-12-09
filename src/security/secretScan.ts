@@ -36,14 +36,37 @@ const HARDCODED_KEY_ASSIGNMENT =
 
 const STANDALONE_HEX_64 = /\b0x[0-9a-fA-F]{64}\b/g;
 
-/** Files expected to contain legitimate 32-byte hashes, digests, or test vectors. */
+/** Only test-vector fixtures and protocol constants are exempt from standalone 32-byte hex warnings. */
 const HEX_WARNING_ALLOWLIST_PATHS = [
-  /^reports\//,
   /^tests\//,
-  /^SUBMISSION_PROOF\.md$/,
-  /^README\.md$/,
   /^src\/protocol\/constants\.ts$/,
 ];
+
+function isKnownSafeHexContext(content: string, matchIndex: number, literal: string): boolean {
+  if (/^0x0{63}[01]$/i.test(literal)) return true;
+  const lineStart = content.lastIndexOf("\n", matchIndex) + 1;
+  const lineEndIdx = content.indexOf("\n", matchIndex);
+  const line = content
+    .slice(lineStart, lineEndIdx === -1 ? content.length : lineEndIdx)
+    .toLowerCase();
+  const prefix = content.slice(Math.max(0, matchIndex - 48), matchIndex).toLowerCase();
+
+  return (
+    prefix.includes("/tx/") ||
+    prefix.includes("txhash") ||
+    prefix.includes("transactionhash") ||
+    prefix.includes("blockhash") ||
+    prefix.includes("secp256k1") ||
+    prefix.includes("0xa444f5e9") ||
+    line.includes("pharosscan.xyz/tx/") ||
+    line.includes('"txhash"') ||
+    line.includes('"transactionhash"') ||
+    line.includes('"blockhash"') ||
+    line.includes("**tx hash:**") ||
+    line.includes("target_valid_calldata") ||
+    line.includes("target_revert_calldata")
+  );
+}
 
 function isTextCandidate(name: string): boolean {
   if (name.startsWith(".env.")) return true;
@@ -122,27 +145,19 @@ export async function scanWorkspaceForSecrets(
           file: relPath,
           reason: "Contains hardcoded 32-byte PRIVATE_KEY hex assignment",
         });
-      } else if (
-        !HEX_WARNING_ALLOWLIST_PATHS.some((re) => re.test(relPath)) &&
-        STANDALONE_HEX_64.test(content)
-      ) {
+      } else if (!HEX_WARNING_ALLOWLIST_PATHS.some((re) => re.test(relPath))) {
         STANDALONE_HEX_64.lastIndex = 0;
-        // Ignore obvious explorer tx links or secp256k1 curve constants
-        const matches = content.match(STANDALONE_HEX_64) ?? [];
-        const suspicious = matches.filter((m) => {
-          if (/^0x0{63}[01]$/i.test(m)) return false;
-          const idx = content.indexOf(m);
-          const ctx = content.slice(Math.max(0, idx - 40), idx).toLowerCase();
-          return (
-            !ctx.includes("/tx/") &&
-            !ctx.includes("secp256k1") &&
-            !ctx.includes("0xa444f5e9")
-          );
-        });
-        if (suspicious.length > 0) {
+        let suspiciousCount = 0;
+        let m: RegExpExecArray | null;
+        while ((m = STANDALONE_HEX_64.exec(content)) !== null) {
+          if (!isKnownSafeHexContext(content, m.index, m[0])) {
+            suspiciousCount++;
+          }
+        }
+        if (suspiciousCount > 0) {
           warnings.push({
             file: relPath,
-            reason: `Contains ${suspicious.length} standalone 32-byte hex literal(s) outside allowlisted proof/test files — verify none is a private key`,
+            reason: `Contains ${suspiciousCount} standalone 32-byte hex literal(s) outside txHash/explorer context — verify none is a private key`,
           });
         }
       }

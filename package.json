@@ -5,11 +5,26 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
   "files": [
     "dist",
+    "docs",
     "README.md",
     "LICENSE"
   ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Zerox1001/pharos-sponsor-guard.git"
+  },
+  "homepage": "https://github.com/Zerox1001/pharos-sponsor-guard#readme",
+  "bugs": {
+    "url": "https://github.com/Zerox1001/pharos-sponsor-guard/issues"
+  },
   "bin": {
     "pharos-sponsor-guard": "dist/cli.js"
   },

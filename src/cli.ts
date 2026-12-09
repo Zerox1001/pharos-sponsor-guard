@@ -294,6 +294,9 @@ program
     console.log(`Markdown report:  ${opts.outMd}`);
     console.log(`JSON report:      ${opts.outJson}`);
     console.log(`Submission proof: ${opts.outProof}`);
+    if (report.summary.passedCases < report.summary.totalCases) {
+      process.exitCode = 1;
+    }
   });
 
 // ── 6. budget ───────────────────────────────────────────────────────────────

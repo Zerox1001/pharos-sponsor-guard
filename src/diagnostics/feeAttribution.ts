@@ -39,6 +39,16 @@ export interface PrePostBalanceSnapshot {
   blockAfter?: bigint;
 }
 
+export type SponsorDecisionSource =
+  | "successful_0x53_receipt"
+  | "debug_trace"
+  | "payer_approval_log"
+  | "challenge_quota_delta"
+  | "sender_balance_delta"
+  | "vault_balance_unchanged"
+  | "unresolved"
+  | null;
+
 export interface FeeAttributionResult {
   txHash: Hex;
   explorerUrl: string;
@@ -51,6 +61,7 @@ export interface FeeAttributionResult {
   to: Address | null;
   payer: Address | null;
   sponsorApproved: boolean | null;
+  sponsorDecisionSource: SponsorDecisionSource;
   feeBearer: "SPONSOR_VAULT" | "SENDER_ORDINARY_BALANCE" | "UNRESOLVED" | "NONE";
   valueWei: bigint;
   gasUsed: bigint;
@@ -101,6 +112,7 @@ export async function attributeTransactionFee(
       to: rawTx?.to ? getAddress(rawTx.to) : null,
       payer: rawTx?.payer ? getAddress(rawTx.payer) : null,
       sponsorApproved: false,
+      sponsorDecisionSource: null,
       feeBearer: "NONE",
       valueWei: rawTx?.value ? hexToBigInt(rawTx.value) : 0n,
       gasUsed: 0n,
@@ -231,27 +243,81 @@ export async function attributeTransactionFee(
 
   // Distinguish SPONSORED_APP_REVERT (willPay returned true; sponsor paid gas)
   // from SPONSOR_DECLINED_SENDER_PAID (willPay returned false; included with status=0, sender paid gas!)
-  // When historical state is pruned and no logs/snapshots exist, report SPONSORED_UNRESOLVED rather than guessing.
+  // Priority: 1) debug_traceTransaction sponsorWillPay frame, 2) QuotaReserved log,
+  // 3) ChallengeSponsor quota delta, 4) sender balance delta, 5) unchanged vault delta,
+  // 6) SPONSORED_UNRESOLVED (never guess when evidence is missing).
   let sponsorApproved: boolean | null = null;
+  let sponsorDecisionSource: SponsorDecisionSource = null;
+
   if (isSponsored) {
     if (statusOk) {
       sponsorApproved = true;
-    } else if (hasPayerApprovalLog || quotaDecreased) {
-      sponsorApproved = true;
-    } else if (
-      (senderOrdinaryDeltaWei !== null &&
-        totalFeeWei > 0n &&
-        senderOrdinaryDeltaWei === -totalFeeWei) ||
-      (quotaUnchanged && !hasPayerApprovalLog) ||
-      (payerVaultDeltaWei === 0n && totalFeeWei > 0n && !hasPayerApprovalLog)
-    ) {
-      sponsorApproved = false;
-    } else if (
-      senderOrdinaryDeltaWei !== null &&
-      senderOrdinaryDeltaWei === 0n &&
-      totalFeeWei > 0n
-    ) {
-      sponsorApproved = true;
+      sponsorDecisionSource = "successful_0x53_receipt";
+    } else {
+      // 1) Try node callTracer debug_traceTransaction (exact execution-time sponsorWillPay frame)
+      if (payer) {
+        try {
+          const trace = (await client.request({
+            method: "debug_traceTransaction",
+            params: [txHash, { tracer: "callTracer" }],
+          } as never)) as {
+            sponsorWillPay?: {
+              to?: string;
+              input?: string;
+              output?: string;
+              error?: string;
+            };
+          } | null;
+          const frame = trace?.sponsorWillPay;
+          if (
+            frame?.to?.toLowerCase() === payer.toLowerCase() &&
+            frame.input?.toLowerCase().startsWith("0x1e0cf379")
+          ) {
+            sponsorApproved =
+              !frame.error && /^0x0{63}1$/i.test(frame.output ?? "");
+            sponsorDecisionSource = "debug_trace";
+          }
+        } catch {
+          // Public RPCs may disable debug_traceTransaction; fall back to logs/deltas
+        }
+      }
+
+      // 2) Fallback heuristics when debug_traceTransaction is unavailable
+      if (sponsorApproved === null) {
+        if (hasPayerApprovalLog) {
+          sponsorApproved = true;
+          sponsorDecisionSource = "payer_approval_log";
+        } else if (quotaDecreased) {
+          sponsorApproved = true;
+          sponsorDecisionSource = "challenge_quota_delta";
+        } else if (
+          senderOrdinaryDeltaWei !== null &&
+          totalFeeWei > 0n &&
+          senderOrdinaryDeltaWei === -totalFeeWei
+        ) {
+          sponsorApproved = false;
+          sponsorDecisionSource = "sender_balance_delta";
+        } else if (quotaUnchanged && !hasPayerApprovalLog) {
+          sponsorApproved = false;
+          sponsorDecisionSource = "challenge_quota_delta";
+        } else if (
+          payerVaultDeltaWei === 0n &&
+          totalFeeWei > 0n &&
+          !hasPayerApprovalLog
+        ) {
+          sponsorApproved = false;
+          sponsorDecisionSource = "vault_balance_unchanged";
+        } else if (
+          senderOrdinaryDeltaWei !== null &&
+          senderOrdinaryDeltaWei === 0n &&
+          totalFeeWei > 0n
+        ) {
+          sponsorApproved = true;
+          sponsorDecisionSource = "sender_balance_delta";
+        } else {
+          sponsorDecisionSource = "unresolved";
+        }
+      }
     }
   }
 
@@ -367,6 +433,7 @@ export async function attributeTransactionFee(
     to,
     payer,
     sponsorApproved,
+    sponsorDecisionSource,
     feeBearer,
     valueWei,
     gasUsed,

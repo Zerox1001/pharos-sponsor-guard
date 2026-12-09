@@ -7,4 +7,5 @@ export * from "./guard/preflight.js";
 export * from "./diagnostics/feeAttribution.js";
 export * from "./monitor/poolMonitor.js";
 export * from "./security/secretScan.js";
+export * from "./verify/report.js";
 export * from "./verify/runner.js";

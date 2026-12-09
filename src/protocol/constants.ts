@@ -38,6 +38,9 @@ export const MAX_WILL_PAY_GAS_CAP = 20_000_000n;
  * waterLevelWei = ATLANTIC_WATER_LEVEL_GAS_UNITS * maxGasPriceOf(payer)
  * (e.g., 200 PROS at a 10 gwei cap, 400 PROS at a 20 gwei cap).
  * A payer whose lockedBalance falls below this line is rejected with TX_SPONSOR_BELOW_WATER_LEVEL.
+ *
+ * shortcut: Derived from starter-kit docs/SPONSOR_POLICY_NOTES.md ("200 PROS at 10 gwei cap",
+ * "400 PROS at 20 gwei cap"). Override via `MonitorOptions.waterLevelGasUnits` if chain params change.
  */
 export const ATLANTIC_WATER_LEVEL_GAS_UNITS = 20_000_000_000n;
 

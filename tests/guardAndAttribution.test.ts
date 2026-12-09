@@ -382,6 +382,40 @@ describe("Fee Attribution & Settlement Reconciler", () => {
     expect(result.classification).toBe("SPONSOR_DECLINED_SENDER_PAID");
     expect(result.feeBearer).toBe("SENDER_ORDINARY_BALANCE");
     expect(result.sponsorApproved).toBe(false);
+    expect(result.sponsorDecisionSource).toBe("vault_balance_unchanged");
+  });
+
+  it("uses debug_traceTransaction sponsorWillPay frame as primary exact source when RPC supports tracing", async () => {
+    const baseClient = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed: 28_980n,
+      effectiveGasPrice: 1_000_000_000n,
+      logs: [],
+    });
+    const origReq = baseClient.request as ReturnType<typeof vi.fn>;
+    const tracingClient = {
+      ...baseClient,
+      request: vi.fn(async (args: { method: string }) => {
+        if (args.method === "debug_traceTransaction") {
+          return {
+            sponsorWillPay: {
+              to: PAYER,
+              input: "0x1e0cf3790000",
+              output:
+                "0x0000000000000000000000000000000000000000000000000000000000000000",
+            },
+          };
+        }
+        return origReq(args);
+      }),
+    } as unknown as PublicClient;
+
+    const result = await attributeTransactionFee(tracingClient, TX_HASH);
+    expect(result.classification).toBe("SPONSOR_DECLINED_SENDER_PAID");
+    expect(result.feeBearer).toBe("SENDER_ORDINARY_BALANCE");
+    expect(result.sponsorApproved).toBe(false);
+    expect(result.sponsorDecisionSource).toBe("debug_trace");
   });
 });
 
@@ -443,12 +477,22 @@ describe("Workspace Secret Scanner", () => {
       expect(clean.findings).toHaveLength(0);
       expect(clean.warnings).toHaveLength(0);
 
-      // Standalone 64-hex string in a non-allowlisted file triggers a warning
-      await writeFile(join(dir, "notes.txt"), `raw hex: 0x${"cd".repeat(32)}\n`);
+      // Explorer tx links in README.md are safe; raw standalone 64-hex literals in README.md trigger a warning
+      await writeFile(
+        join(dir, "README.md"),
+        `Explorer: https://atlantic.pharosscan.xyz/tx/0x${"ef".repeat(32)}\n`,
+      );
+      const safeReadme = await scanWorkspaceForSecrets(dir);
+      expect(safeReadme.warnings).toHaveLength(0);
+
+      await writeFile(
+        join(dir, "README.md"),
+        `oops raw key: 0x${"cd".repeat(32)}\n`,
+      );
       const warned = await scanWorkspaceForSecrets(dir);
       expect(warned.passed).toBe(true);
       expect(warned.warnings).toHaveLength(1);
-      expect(warned.warnings[0]?.file).toBe("notes.txt");
+      expect(warned.warnings[0]?.file).toBe("README.md");
 
       await writeFile(join(dir, "leaked.md"), `oops: ${dummyKey}\n`);
       const leaked = await scanWorkspaceForSecrets(dir);

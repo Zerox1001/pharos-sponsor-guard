@@ -1,7 +1,9 @@
 # Pharos Sponsor Guard (`pharos-sponsor-guard`)
 
 > **Track 2 Submission — Build Gasless on Pharos: Developer Challenge (Atlantic Testnet v0.19.0)**  
-> On Pharos Atlantic, two completely different `0x53` failures produce identical `status = 0x0` receipts: an **app-level revert where the sponsor still pays gas and burns quota** vs. an **execution-time sponsor decline where the sender pays gas**. `pharos-sponsor-guard` is a reusable TypeScript CLI & SDK that **prevents revert-drains before broadcast**, **accurately attributes who paid gas after inclusion** (never guessing when historical state is pruned), and **monitors `SponsorRegistry` vaults against the protocol water-level cutoff** (`20B gas × maxGasPriceOf`).
+> On Pharos Atlantic, two completely different `0x53` failures produce identical `status = 0x0` receipts: an **app-level revert where the sponsor still pays gas and burns quota** vs. an **execution-time sponsor decline where the sender pays gas**. `pharos-sponsor-guard` is a reusable TypeScript CLI & SDK that **prevents revert-drains before broadcast**, **accurately attributes who paid gas after inclusion** (using `debug_traceTransaction`, `QuotaReserved` logs, and balance/vault deltas — never guessing when historical state is pruned), and **monitors `SponsorRegistry` vaults against the protocol water-level cutoff** (`20B gas × maxGasPriceOf`).
+
+![Pharos Sponsor Guard Terminal Demo](docs/demo.svg)
 
 ---
 
@@ -20,16 +22,16 @@ Pharos native sponsored transactions (`TX_TYPE = 0x53`) introduce subtle fee and
 
 ## Live Verified On-Chain Proof (Atlantic Testnet `688689`)
 
-All 6 boundary and attribution cases were executed live against `ChallengeSponsor` + `ReferenceApp` (`Blocks #34266139 -> #34266219`) with **6/6 PASS** and wei-for-wei vault settlement reconciliation. See [SUBMISSION_PROOF.md](SUBMISSION_PROOF.md) and [reports/verification-report.md](reports/verification-report.md).
+All 6 boundary and attribution cases were executed live against `ChallengeSponsor` + `ReferenceApp` (`Blocks #34270994 -> #34271106`) with **6/6 PASS** and wei-for-wei vault settlement reconciliation. See [SUBMISSION_PROOF.md](SUBMISSION_PROOF.md) and [reports/verification-report.md](reports/verification-report.md).
 
 | Case | Preflight | Classification | Fee Bearer | Explorer Link |
 | :--- | :---: | :--- | :--- | :--- |
-| **A1_IDENTITY_SPOOF** (C spoofing A) | `BLOCK` | `SPONSOR_DECLINED_SENDER_PAID` | `SENDER_ORDINARY_BALANCE` | [`0xc71187b03b...`](https://atlantic.pharosscan.xyz/tx/0xc71187b03b433d22ec43976e0a4e4447ffd06244a336657c56fdff64e0969200) |
-| **A2_CALL_ISOLATION** (A `value=1` tamper) | `BLOCK` | `SPONSOR_DECLINED_SENDER_PAID` | `SENDER_ORDINARY_BALANCE` | [`0x79086b6917...`](https://atlantic.pharosscan.xyz/tx/0x79086b6917efbd86919a3aa0f2e40aa871932fdecb86dc74b6a8b9be036ab1c9) |
-| **B1_SPONSORED_SUCCESS** (A `run(1)`) | `ALLOW` | `SPONSORED_SUCCESS` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0xb388f8a308...`](https://atlantic.pharosscan.xyz/tx/0xb388f8a308d7e59724017570588f2a45cf381e053c555be3b18751e08f43464a) |
-| **B2_APP_REVERT_ATTRIBUTION** (A `run(0)`) | `BLOCK` | `SPONSORED_APP_REVERT` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0xe40e8409e4...`](https://atlantic.pharosscan.xyz/tx/0xe40e8409e4cbecee879d904a4113deda0054727cb7e7e1c41f04a82ca4ec6a1f) |
-| **B3_SELF_PAID_DIRECT_WILLPAY** (A EIP-1559) | `ALLOW` | `SELF_PAID_DIRECT` | `SENDER_ORDINARY_BALANCE` | [`0x2ee7a84c13...`](https://atlantic.pharosscan.xyz/tx/0x2ee7a84c13bdf6f0194e939a82853aab23fde249a03563639caab88eebfe0ffd) |
-| **B4_ACCOUNT_B_CONTROL** (B `run(1)`) | `ALLOW` | `SPONSORED_SUCCESS` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0xdd52d5e49e...`](https://atlantic.pharosscan.xyz/tx/0xdd52d5e49eb360598f3f8c99d56d4cfee24d66d1920f73f63217d907ef5a8a28) |
+| **A1_IDENTITY_SPOOF** (C spoofing A) | `BLOCK` | `SPONSOR_DECLINED_SENDER_PAID` | `SENDER_ORDINARY_BALANCE` | [`0x11b55b62b7...`](https://atlantic.pharosscan.xyz/tx/0x11b55b62b708193a5c1aeeeec96858cbed2a82ad84233cabec1f780762f2e448) |
+| **A2_CALL_ISOLATION** (A `value=1` tamper) | `BLOCK` | `SPONSOR_DECLINED_SENDER_PAID` | `SENDER_ORDINARY_BALANCE` | [`0xa42752a567...`](https://atlantic.pharosscan.xyz/tx/0xa42752a56720c5d45b56ff322d9f7fcd459d12b332fbd78ac5fe0432e1477448) |
+| **B1_SPONSORED_SUCCESS** (A `run(1)`) | `ALLOW` | `SPONSORED_SUCCESS` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0x197418cf06...`](https://atlantic.pharosscan.xyz/tx/0x197418cf06d532e3b7680a382ebc0e3231b694ee8d555297ae46f3865787f1e6) |
+| **B2_APP_REVERT_ATTRIBUTION** (A `run(0)`) | `BLOCK` | `SPONSORED_APP_REVERT` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0x5a9d12f161...`](https://atlantic.pharosscan.xyz/tx/0x5a9d12f161f34a9e47eccc00c45d4d294470b8b5bc839be089e1df05cd17b86c) |
+| **B3_SELF_PAID_DIRECT_WILLPAY** (A EIP-1559) | `ALLOW` | `SELF_PAID_DIRECT` | `SENDER_ORDINARY_BALANCE` | [`0xe693a1dc16...`](https://atlantic.pharosscan.xyz/tx/0xe693a1dc1613af32e120c0066b98bdbf3fdda3821339ef0aaff89909f089f58e) |
+| **B4_ACCOUNT_B_CONTROL** (B `run(1)`) | `ALLOW` | `SPONSORED_SUCCESS` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0x012fe15214...`](https://atlantic.pharosscan.xyz/tx/0x012fe152144fec5d5ccc6c6e675a404f0cc83a726685b0cf6d1892b500f080db) |
 
 ---
 
@@ -141,6 +143,19 @@ Inspect per-wallet `ChallengeSponsor.remainingBudgetWei` + ordinary `PROS` balan
 npm run budget -- 0x6b176265Ad5e7c71e1F5cA777AeCDF1402D8a8Bf 0x795F5Bb699f7248D5ADb818b152543be7ECceb2b
 npm run secret-scan
 ```
+
+### CLI Exit Codes & `--json` Automation Reference
+
+All inspection commands support `--json` for machine-readable relayer and CI pipelines:
+
+| Command | `--json` Support | Exit Code `0` | Exit Code `1` |
+| :--- | :---: | :--- | :--- |
+| `preflight` | Yes | Verdict is `ALLOW` or `WARN` | Verdict is `BLOCK` (revert-drain, policy decline, vault cap, or bounds error) |
+| `verify` | Reports written to JSON/MD | All executed boundary & control cases passed | Any case failed (or fatal RPC/config error) |
+| `secret-scan` | Yes | 0 leaked private keys found | 1 or more private key leaks detected |
+| `attribute` | Yes | Parsed all tx hashes (`SPONSORED_SUCCESS`, `SPONSORED_APP_REVERT`, `SPONSOR_DECLINED_SENDER_PAID`, `SPONSORED_UNRESOLVED`, `SELF_PAID_DIRECT`, `REJECTED_NOT_INCLUDED`) | Invalid args or RPC failure |
+| `monitor` | Yes | Snapshot fetched (includes `waterLevelWei`, `marginAboveWaterLevelWei`, `health`) | Invalid args or RPC failure |
+| `budget` | Yes | Queried `remainingBudgetWei` & ordinary `PROS` balance | Invalid args or RPC failure |
 
 ---
 
