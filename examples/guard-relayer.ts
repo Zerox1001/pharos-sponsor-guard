@@ -24,6 +24,8 @@ export async function guardSponsoredRequest(params: {
   payer?: Address;
   gasLimit?: bigint;
   client?: PublicClient;
+  /** L8: aligned with guardedSend defaults — WARN verdicts block unless explicitly allowed. Default false. */
+  allowWarn?: boolean;
 }) {
   const client = params.client ?? createPharosClient();
   const payer = params.payer ?? ATLANTIC_CONTRACTS.challengeSponsor;
@@ -53,10 +55,16 @@ export async function guardSponsoredRequest(params: {
 
   const vaultCheck = report.checks.find((c) => c.id === "vault_eligibility");
   const vaultNotPass = vaultCheck && vaultCheck.severity !== "PASS";
+  const warnBlocked = !params.allowWarn && report.verdict !== "ALLOW";
 
-  if (report.verdict === "BLOCK" || vaultNotPass) {
+  if (report.verdict === "BLOCK" || vaultNotPass || warnBlocked) {
     const reasons = report.checks
-      .filter((c) => c.severity === "FAIL" || (c.id === "vault_eligibility" && c.severity !== "PASS"))
+      .filter(
+        (c) =>
+          c.severity === "FAIL" ||
+          (c.id === "vault_eligibility" && c.severity !== "PASS") ||
+          (warnBlocked && c.severity === "WARN"),
+      )
       .map((c) => `${c.id}: ${c.summary}`);
     return { approved: false, reasons, report };
   }

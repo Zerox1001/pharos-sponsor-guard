@@ -230,6 +230,29 @@ describe("6-Stage Preflight Guard", () => {
     expect(vaultCheck?.summary).toContain("paused()");
     expect(vaultCheck?.summary).toContain("maxGasPriceOf");
   });
+
+  it("blocks when maxGasPriceOf is 0 (no cap configured) and fails closed on nonce mismatch", async () => {
+    const capZero = await runPreflightGuard({
+      client: createMockClient({ maxGasPrice: 0n }),
+      tx: makeBaseTx(),
+      sender: SENDER,
+    });
+    expect(capZero.verdict).toBe("BLOCK");
+    expect(capZero.checks.find((c) => c.id === "vault_eligibility")?.summary).toContain(
+      "maxGasPriceOf",
+    );
+    expect(capZero.checks.find((c) => c.id === "vault_eligibility")?.summary).toContain("is 0");
+
+    const nonceDrift = await runPreflightGuard({
+      client: createMockClient({ senderNonce: 9 }),
+      tx: makeBaseTx(),
+      sender: SENDER,
+    });
+    expect(nonceDrift.verdict).toBe("BLOCK");
+    const senderCheck = nonceDrift.checks.find((c) => c.id === "sender_state");
+    expect(senderCheck?.severity).toBe("FAIL");
+    expect(senderCheck?.summary).toContain("nonce mismatch");
+  });
 });
 
 describe("Fee Attribution & Settlement Reconciler", () => {
@@ -246,6 +269,7 @@ describe("Fee Attribution & Settlement Reconciler", () => {
     senderCurr?: bigint;
     vaultPrev?: bigint;
     vaultCurr?: bigint;
+    receiptNull?: boolean;
   }): PublicClient {
     return {
       request: vi.fn(async ({ method }: { method: string }) => {
@@ -266,6 +290,7 @@ describe("Fee Attribution & Settlement Reconciler", () => {
           };
         }
         if (method === "eth_getTransactionReceipt") {
+          if (params.receiptNull) return null;
           return {
             transactionHash: TX_HASH,
             type: params.txType,
@@ -458,6 +483,61 @@ describe("Fee Attribution & Settlement Reconciler", () => {
     expect(result.sponsorApproved).toBe(false);
     expect(result.sponsorDecisionSource).toBe("debug_trace");
   });
+
+  it("returns SPONSORED_UNRESOLVED on contradictory snapshot deltas (quota decreased but sender paid full fee)", async () => {
+    const gasUsed = 42_000n;
+    const fee = gasUsed * 1_000_000_000n;
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed,
+      effectiveGasPrice: 1_000_000_000n,
+      logs: [],
+    });
+    const result = await attributeTransactionFee(client, TX_HASH, ATLANTIC_CONTRACTS.sponsorRegistry, {
+      senderBalanceBeforeWei: 20_000_000_000_000_000n,
+      senderBalanceAfterWei: 20_000_000_000_000_000n - fee,
+      quotaBeforeWei: 20_000_000_000_000_000n,
+      quotaAfterWei: 19_850_000_000_000_000n,
+    });
+    expect(result.classification).toBe("SPONSORED_UNRESOLVED");
+    expect(result.sponsorApproved).toBeNull();
+    expect(result.sponsorDecisionSource).toBe("unresolved");
+    expect(result.reconciliationNotes.some((n) => n.includes("Contradictory evidence"))).toBe(true);
+  });
+
+  it("returns SPONSORED_UNRESOLVED when sender paid zero but vault balance is unchanged (contradiction)", async () => {
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed: 28_980n,
+      effectiveGasPrice: 1_000_000_000n,
+      logs: [],
+      vaultPrev: 410n * 10n ** 18n,
+      vaultCurr: 410n * 10n ** 18n,
+    });
+    const result = await attributeTransactionFee(client, TX_HASH, ATLANTIC_CONTRACTS.sponsorRegistry, {
+      senderBalanceBeforeWei: 20_000_000_000_000_000n,
+      senderBalanceAfterWei: 20_000_000_000_000_000n,
+    });
+    expect(result.classification).toBe("SPONSORED_UNRESOLVED");
+    expect(result.sponsorApproved).toBeNull();
+  });
+
+  it("classifies a known-but-unmined tx as PENDING_NOT_INCLUDED (not rejected)", async () => {
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed: 28_980n,
+      effectiveGasPrice: 1_000_000_000n,
+      receiptNull: true,
+    });
+    const result = await attributeTransactionFee(client, TX_HASH);
+    expect(result.classification).toBe("PENDING_NOT_INCLUDED");
+    expect(result.status).toBe("pending");
+    expect(result.sponsorApproved).toBeNull();
+    expect(result.feeBearer).toBe("NONE");
+  });
 });
 
 describe("Sponsor Pool Monitor", () => {
@@ -523,11 +603,28 @@ describe("Sponsor Pool Monitor", () => {
     expect(flakySnap.registryPaused).toBeNull();
     expect(flakySnap.alerts.some((a) => a.includes("paused()"))).toBe(true);
     expect(flakySnap.alerts.some((a) => a.includes("maxGasPriceOf"))).toBe(true);
+
+    // lockedBalanceOf/withdrawalOf read failures degrade to CRITICAL for that
+    // sponsor instead of throwing and aborting the whole snapshot (L6)
+    const flakyBalanceClient = {
+      ...baseClient,
+      readContract: vi.fn(async (args: { functionName: string }) => {
+        if (args.functionName === "lockedBalanceOf") throw new Error("RPC timeout");
+        return (baseClient.readContract as ReturnType<typeof vi.fn>)(args);
+      }),
+    } as unknown as PublicClient;
+    const [flakyBalanceSnap] = await snapshotSponsorPools({
+      client: flakyBalanceClient,
+      sponsors: [{ address: PAYER, label: "FlakyBalanceSponsor" }],
+    });
+    expect(flakyBalanceSnap.health).toBe("CRITICAL");
+    expect(flakyBalanceSnap.lockedBalanceWei).toBe(0n);
+    expect(flakyBalanceSnap.alerts.some((a) => a.includes("lockedBalanceOf"))).toBe(true);
   });
 });
 
 describe("Workspace Secret Scanner", () => {
-  it("passes clean workspaces, flags leaked .env keys, and warns on standalone 64-hex literals outside allowlist", async () => {
+  it("passes clean workspaces, flags leaked .env keys, and fails on standalone 64-hex literals outside allowlist (incl. docs)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "pharos-scan-"));
     try {
       const dummyKey = "0x" + "ab".repeat(32);
@@ -538,6 +635,7 @@ describe("Workspace Secret Scanner", () => {
       expect(clean.passed).toBe(true);
       expect(clean.findings).toHaveLength(0);
       expect(clean.warnings).toHaveLength(0);
+      expect(clean.configuredSecretsLoaded).toBe(true);
 
       // Explorer tx links in README.md are safe; raw standalone 64-hex literals in README.md trigger a warning
       await writeFile(
@@ -547,19 +645,20 @@ describe("Workspace Secret Scanner", () => {
       const safeReadme = await scanWorkspaceForSecrets(dir);
       expect(safeReadme.warnings).toHaveLength(0);
 
+      // M3 fix: unexplained 32-byte hex in DOCS is now a blocking finding, not a warning
       await writeFile(
         join(dir, "README.md"),
         `oops raw key: 0x${"cd".repeat(32)}\n`,
       );
       const warned = await scanWorkspaceForSecrets(dir);
-      expect(warned.passed).toBe(true);
-      expect(warned.warnings).toHaveLength(1);
-      expect(warned.warnings[0]?.file).toBe("README.md");
+      expect(warned.passed).toBe(false);
+      expect(warned.warnings).toHaveLength(0);
+      expect(warned.findings.some((f) => f.file === "README.md")).toBe(true);
 
       await writeFile(join(dir, "leaked.md"), `oops: ${dummyKey}\n`);
       const leaked = await scanWorkspaceForSecrets(dir);
       expect(leaked.passed).toBe(false);
-      expect(leaked.findings[0]?.file).toBe("leaked.md");
+      expect(leaked.findings.some((f) => f.file === "leaked.md")).toBe(true);
 
       // Unexplained 32-byte hex inside src/ or examples/ MUST fail (not just warn)
       await rm(join(dir, "leaked.md"));
@@ -571,6 +670,37 @@ describe("Workspace Secret Scanner", () => {
       const codeLeak = await scanWorkspaceForSecrets(dir);
       expect(codeLeak.passed).toBe(false);
       expect(codeLeak.findings.some((f) => f.file === "src/bad.ts")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails generic privateKey assignments but exempts dummy repeat-pattern fixtures; reports configuredSecretsLoaded=false without .env", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pharos-scan2-"));
+    try {
+      const noEnv = await scanWorkspaceForSecrets(dir);
+      expect(noEnv.configuredSecretsLoaded).toBe(false);
+      expect(noEnv.passed).toBe(true);
+
+      await mkdir(join(dir, "src"), { recursive: true });
+      const fixtureHex =
+        "0x3fa9c1e57b2048d6f1a9c3e57b2d8046f1a9c3e57b2d8046f1a9c3e57b2d804f";
+      await writeFile(
+        join(dir, "src", "k.ts"),
+        `const privateKey = "${fixtureHex}";\n`,
+      );
+      const hit = await scanWorkspaceForSecrets(dir);
+      expect(hit.passed).toBe(false);
+      expect(hit.findings.some((f) => f.file === "src/k.ts")).toBe(true);
+
+      await rm(join(dir, "src", "k.ts"));
+      await mkdir(join(dir, "tests"), { recursive: true });
+      await writeFile(
+        join(dir, "tests", "k.ts"),
+        `const privateKey = "0x${"11".repeat(32)}";\n`,
+      );
+      const dummy = await scanWorkspaceForSecrets(dir);
+      expect(dummy.passed).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -598,9 +728,39 @@ describe("Relayer Guard & guardedSend", () => {
     expect(res.reasons?.some((r) => r.startsWith("vault_eligibility:"))).toBe(true);
   });
 
+  it("guardSponsoredRequest blocks WARN verdicts by default and approves them only with allowWarn", async () => {
+    // estimatedGas 80k + 65k willPay overhead = 145k < 150k limit, but the +25%
+    // recommended limit (181,250) exceeds it -> gas_sizing WARN.
+    const warnClient = createMockClient({ estimatedGas: 80_000n });
+    const blocked = await guardSponsoredRequest({
+      client: warnClient,
+      sender: SENDER,
+      to: TARGET,
+      data: REFERENCE_APP_CALLDATA.runSuccess,
+    });
+    expect(blocked.report.verdict).toBe("WARN");
+    expect(blocked.approved).toBe(false);
+    expect(blocked.reasons?.some((r) => r.startsWith("gas_sizing:"))).toBe(true);
+
+    const allowed = await guardSponsoredRequest({
+      client: warnClient,
+      sender: SENDER,
+      to: TARGET,
+      data: REFERENCE_APP_CALLDATA.runSuccess,
+      allowWarn: true,
+    });
+    expect(allowed.approved).toBe(true);
+  });
+
   it("guardedSend refuses to broadcast when preflight blocks and broadcasts when ALLOW", async () => {
     const key = ("0x" + "11".repeat(32)) as Hex;
-    const sendSpy = vi.fn(async () => ("0x" + "aa".repeat(32)) as Hex);
+    // Method-aware spy: eth_sendRawTransaction returns a hash; every other
+    // method (e.g. payer-aware eth_estimateGas from M4) returns a sane gas hex.
+    const sendSpy = vi.fn(async ({ method }: { method: string }) =>
+      method === "eth_sendRawTransaction"
+        ? ("0x" + "aa".repeat(32)) as Hex
+        : "0x5dc0",
+    );
 
     const blockingClient = {
       ...createMockClient({ bodyRevert: true }),
@@ -629,7 +789,11 @@ describe("Relayer Guard & guardedSend", () => {
     expect(sent.broadcasted).toBe(true);
     expect(sent.status).toBe("broadcasted");
     expect(sent.txHash).toBe("0x" + "aa".repeat(32));
-    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(
+      sendSpy.mock.calls.filter(
+        (c) => (c[0] as { method: string }).method === "eth_sendRawTransaction",
+      ),
+    ).toHaveLength(1);
   });
 
   it("guardedSend preserves txHash with status=unconfirmed when receipt lookup throws after broadcast", async () => {

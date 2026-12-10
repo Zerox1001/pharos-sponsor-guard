@@ -28,7 +28,8 @@ export type FeeClassification =
   | "SPONSOR_DECLINED_SENDER_PAID"
   | "SPONSORED_UNRESOLVED"
   | "SELF_PAID_DIRECT"
-  | "REJECTED_NOT_INCLUDED";
+  | "REJECTED_NOT_INCLUDED"
+  | "PENDING_NOT_INCLUDED";
 
 export interface PrePostBalanceSnapshot {
   senderBalanceBeforeWei?: bigint;
@@ -54,7 +55,7 @@ export interface FeeAttributionResult {
   explorerUrl: string;
   classification: FeeClassification;
   txType: Hex | null;
-  status: "success" | "reverted" | "not_included";
+  status: "success" | "reverted" | "not_included" | "pending";
   blockNumber: bigint | null;
   transactionIndex: number | null;
   sender: Address | null;
@@ -100,18 +101,20 @@ export async function attributeTransactionFee(
   ]);
 
   if (!rawTx || !receipt) {
+    // Known to the node but not yet mined is PENDING, not rejected.
+    const pending = Boolean(rawTx && !receipt);
     return {
       txHash,
       explorerUrl: explorerTxUrl(txHash),
-      classification: "REJECTED_NOT_INCLUDED",
+      classification: pending ? "PENDING_NOT_INCLUDED" : "REJECTED_NOT_INCLUDED",
       txType: rawTx?.type ?? null,
-      status: "not_included",
+      status: pending ? "pending" : "not_included",
       blockNumber: null,
       transactionIndex: null,
       sender: rawTx?.from ? getAddress(rawTx.from) : null,
       to: rawTx?.to ? getAddress(rawTx.to) : null,
       payer: rawTx?.payer ? getAddress(rawTx.payer) : null,
-      sponsorApproved: false,
+      sponsorApproved: pending ? null : false,
       sponsorDecisionSource: null,
       feeBearer: "NONE",
       valueWei: rawTx?.value ? hexToBigInt(rawTx.value) : 0n,
@@ -127,7 +130,9 @@ export async function attributeTransactionFee(
       quotaBeforeWei: prePostSnapshot?.quotaBeforeWei ?? null,
       quotaAfterWei: prePostSnapshot?.quotaAfterWei ?? null,
       reconciliationNotes: [
-        "Transaction was not included on-chain (rejected at admission/validation); zero fee charged and zero nonce increment.",
+        pending
+          ? "Transaction is known to the node but has no receipt yet (pending); outcome unknown — this proves neither approval nor decline."
+          : "Transaction was not included on-chain (rejected at admission/validation); zero fee charged and zero nonce increment.",
       ],
     };
   }
@@ -248,6 +253,7 @@ export async function attributeTransactionFee(
   // 6) SPONSORED_UNRESOLVED (never guess when evidence is missing).
   let sponsorApproved: boolean | null = null;
   let sponsorDecisionSource: SponsorDecisionSource = null;
+  let contradictoryEvidence = false;
 
   if (isSponsored) {
     if (statusOk) {
@@ -282,19 +288,31 @@ export async function attributeTransactionFee(
         }
       }
 
-      // 2) Fallback heuristics when debug_traceTransaction is unavailable
+      // 2) Fallback heuristics when debug_traceTransaction is unavailable.
+      // Primary evidence (trace, QuotaReserved log) wins outright. Snapshot/block
+      // deltas are aggregates that can include OTHER same-block transactions, so
+      // contradictory deltas degrade to SPONSORED_UNRESOLVED instead of guessing:
+      //   - quota decreased AND sender paid the full fee  -> contradiction
+      //   - sender paid zero AND vault unchanged          -> contradiction
       if (sponsorApproved === null) {
+        const senderPaidFullFee =
+          senderOrdinaryDeltaWei !== null &&
+          totalFeeWei > 0n &&
+          senderOrdinaryDeltaWei === -totalFeeWei;
+        const senderPaidZero =
+          senderOrdinaryDeltaWei !== null &&
+          totalFeeWei > 0n &&
+          senderOrdinaryDeltaWei === 0n;
         if (hasPayerApprovalLog) {
           sponsorApproved = true;
           sponsorDecisionSource = "payer_approval_log";
+        } else if (quotaDecreased && senderPaidFullFee) {
+          sponsorDecisionSource = "unresolved";
+          contradictoryEvidence = true;
         } else if (quotaDecreased) {
           sponsorApproved = true;
           sponsorDecisionSource = "challenge_quota_delta";
-        } else if (
-          senderOrdinaryDeltaWei !== null &&
-          totalFeeWei > 0n &&
-          senderOrdinaryDeltaWei === -totalFeeWei
-        ) {
+        } else if (senderPaidFullFee) {
           sponsorApproved = false;
           sponsorDecisionSource = "sender_balance_delta";
         } else if (quotaUnchanged && !hasPayerApprovalLog) {
@@ -303,15 +321,12 @@ export async function attributeTransactionFee(
         } else if (
           payerVaultDeltaWei === 0n &&
           totalFeeWei > 0n &&
-          !hasPayerApprovalLog
+          !hasPayerApprovalLog &&
+          senderOrdinaryDeltaWei === null
         ) {
           sponsorApproved = false;
           sponsorDecisionSource = "vault_balance_unchanged";
-        } else if (
-          senderOrdinaryDeltaWei !== null &&
-          senderOrdinaryDeltaWei === 0n &&
-          totalFeeWei > 0n
-        ) {
+        } else if (senderPaidZero && payerVaultDeltaWei !== 0n) {
           sponsorApproved = true;
           sponsorDecisionSource = "sender_balance_delta";
         } else {
@@ -340,6 +355,11 @@ export async function attributeTransactionFee(
         : "SENDER_ORDINARY_BALANCE";
 
   const notes: string[] = [];
+  if (contradictoryEvidence) {
+    notes.push(
+      "Contradictory evidence: quota decreased but sender also paid the full fee (snapshot likely spans a concurrent transaction); refusing to guess.",
+    );
+  }
   if (isSponsored) {
     if (classification === "SPONSORED_UNRESOLVED") {
       notes.push(

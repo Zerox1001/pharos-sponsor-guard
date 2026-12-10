@@ -16,6 +16,7 @@ import { sign } from "viem/accounts";
 
 type RlpTree = Hex | RlpTree[];
 import {
+  MAX_UINT256,
   MAX_UINT64,
   PAYER_AUTHORIZATION_MAGIC_HEX,
   SECP256K1_HALF_N,
@@ -70,8 +71,8 @@ function bigintToRlpHex(value: bigint): Hex {
 
 function rlpHexToBigint(hex: Hex): bigint {
   if (hex === "0x") return 0n;
-  // Reject non-minimal leading zero bytes per canonical RLP rules
-  if (hex.length > 4 && hex.startsWith("0x00")) {
+  // Reject non-minimal leading zero bytes per canonical RLP rules (incl. single 0x00)
+  if (hex.length >= 4 && hex.startsWith("0x00")) {
     throw new Error(`Non-canonical RLP integer encoding: ${hex}`);
   }
   return hexToBigInt(hex);
@@ -134,8 +135,28 @@ export function validateSponsoredTxFields(tx: SponsoredTxUnsigned): string[] {
       `maxFeePerGas (${tx.maxFeePerGas}) < maxPriorityFeePerGas (${tx.maxPriorityFeePerGas})`,
     );
   }
-  if (tx.value < 0n) {
-    errors.push(`value cannot be negative: ${tx.value}`);
+  if (tx.value < 0n || tx.value > MAX_UINT256) {
+    errors.push(`value out of uint256 bounds: ${tx.value}`);
+  }
+  for (const [field, hex] of [
+    ["data", tx.data],
+    ["payerData", tx.payerData],
+  ] as const) {
+    try {
+      hexToBytes(hex);
+    } catch {
+      errors.push(`${field} is not valid hex: ${hex}`);
+    }
+  }
+  for (const entry of tx.accessList) {
+    if (hexToBytes(entry.address).length !== 20) {
+      errors.push(`accessList address MUST be 20 bytes, got ${entry.address}`);
+    }
+    for (const key of entry.storageKeys) {
+      if (hexToBytes(key).length !== 32) {
+        errors.push(`accessList storage key MUST be 32 bytes, got ${key}`);
+      }
+    }
   }
   if (!tx.payer || tx.payer.toLowerCase() === ZERO_ADDRESS) {
     errors.push("payer MUST be a non-zero 20-byte address");
@@ -471,6 +492,9 @@ export function computeIntrinsicGas(tx: SponsoredTxUnsigned): bigint {
   let gas = 21_000n;
   if (tx.to === null) {
     gas += 32_000n;
+    // EIP-3860: initcode word cost for contract creation (2 gas per 32-byte word)
+    const initcodeBytes = BigInt(hexToBytes(tx.data).length);
+    gas += ((initcodeBytes + 31n) / 32n) * 2n;
   }
 
   const countCalldataGas = (hex: Hex): bigint => {

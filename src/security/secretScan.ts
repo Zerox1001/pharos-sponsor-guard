@@ -10,8 +10,13 @@ export interface SecretScanResult {
   passed: boolean;
   filesScanned: number;
   findings: SecretFinding[];
-  /** Non-blocking warnings for standalone 64-hex strings outside known tx-hash / test-vector files. */
+  /**
+   * Deprecated: unexplained 32-byte hex literals are now blocking findings in
+   * every file type (docs included). Always empty; retained for API compatibility.
+   */
   warnings: SecretFinding[];
+  /** Whether a local `.env` was loaded for configured-key cross-checking. False on a fresh clone without `.env`. */
+  configuredSecretsLoaded: boolean;
 }
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "coverage"]);
@@ -33,6 +38,21 @@ const TEXT_EXTS = new Set([
 
 const HARDCODED_KEY_ASSIGNMENT =
   /(PRIVATE_KEY_[A-Z0-9_]*|ACCOUNT_[A-Z0-9_]*_PRIVATE_KEY|MICRO_POOL_[A-Z0-9_]*_KEY)\s*[:=]\s*["']?(0x)?[0-9a-fA-F]{64}["']?/;
+
+/** Broader key-name assignment: `privateKey =`, `"secret_key":`, `senderPrivateKey:` etc. */
+const GENERIC_KEY_ASSIGNMENT =
+  /\b\w*(?:private|secret)[_]?key\w*\s*[:=]\s*["']?(0x[0-9a-fA-F]{64}|[0-9a-fA-F]{64})/gi;
+
+/** Obviously-dummy repeated-pattern keys (`0x1111…`, `0xabab…`, `0x0123456789abcdef…`) used as test fixtures. */
+function isDummyKeyHex(hex: string): boolean {
+  const bare = hex.toLowerCase().replace(/^0x/, "");
+  return (
+    /^([0-9a-f])\1{63}$/.test(bare) ||
+    /^([0-9a-f]{2})\1{31}$/.test(bare) ||
+    /^([0-9a-f]{8})\1{7}$/.test(bare) ||
+    /^([0-9a-f]{16})\1{3}$/.test(bare)
+  );
+}
 
 const STANDALONE_HEX_64 = /\b0x[0-9a-fA-F]{64}\b/g;
 
@@ -94,7 +114,13 @@ async function loadLocalEnvSecrets(rootDir: string): Promise<string[]> {
 
 /**
  * Recursively scans a workspace (excluding `.env`, `node_modules/`, `dist/`, `.git/`)
- * for leaked private key values or hardcoded `PRIVATE_KEY_*` hex assignments.
+ * for leaked private key values or hardcoded key assignments.
+ *
+ * Two passes: first collect every known transaction hash (JSON txHash fields +
+ * `/tx/<hash>` explorer URLs across all scanned files), then flag any unexplained
+ * 32-byte hex literal outside those safe contexts — in code AND docs (M3 fix:
+ * docs are no longer warning-only). Literals belonging to the known-tx-hash set
+ * are safe in any position (e.g. README boundary tables).
  */
 export async function scanWorkspaceForSecrets(
   rootDir: string,
@@ -102,72 +128,100 @@ export async function scanWorkspaceForSecrets(
   const configuredSecrets = await loadLocalEnvSecrets(rootDir);
   const findings: SecretFinding[] = [];
   const warnings: SecretFinding[] = [];
-  let filesScanned = 0;
+  const files: Array<{ relPath: string; content: string }> = [];
 
-  async function walk(dir: string): Promise<void> {
+  async function collect(dir: string): Promise<void> {
     const entries = await readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.isDirectory()) {
         if (IGNORED_DIRS.has(entry.name)) continue;
-        await walk(join(dir, entry.name));
+        await collect(join(dir, entry.name));
         continue;
       }
       if (IGNORED_FILES.has(entry.name)) continue;
       if (!isTextCandidate(entry.name)) continue;
-
       const fullPath = join(dir, entry.name);
       const relPath = relative(rootDir, fullPath).replace(/\\/g, "/");
       const content = await readFile(fullPath, "utf8").catch(() => "");
-      filesScanned++;
+      files.push({ relPath, content });
+    }
+  }
 
-      const lower = content.toLowerCase();
-      for (const secret of configuredSecrets) {
-        if (lower.includes(secret)) {
-          findings.push({
-            file: relPath,
-            reason: "Matches a private key configured in local .env",
-          });
-          break;
-        }
-      }
+  await collect(rootDir);
 
-      if (HARDCODED_KEY_ASSIGNMENT.test(content)) {
+  const knownTxHashes = new Set<string>();
+  for (const { content } of files) {
+    for (const m of content.matchAll(
+      /"(?:txhash|transactionhash)"\s*:\s*"(0x[0-9a-fA-F]{64})"/gi,
+    )) {
+      knownTxHashes.add(m[1]!.toLowerCase());
+    }
+    for (const m of content.matchAll(/\/tx\/(0x[0-9a-fA-F]{64})\b/gi)) {
+      knownTxHashes.add(m[1]!.toLowerCase());
+    }
+  }
+
+  for (const { relPath, content } of files) {
+    const lower = content.toLowerCase();
+    for (const secret of configuredSecrets) {
+      if (lower.includes(secret)) {
         findings.push({
           file: relPath,
-          reason: "Contains hardcoded 32-byte PRIVATE_KEY hex assignment",
+          reason: "Matches a private key configured in local .env",
         });
-      } else if (!HEX_WARNING_ALLOWLIST_PATHS.some((re) => re.test(relPath))) {
-        STANDALONE_HEX_64.lastIndex = 0;
-        let suspiciousCount = 0;
-        let m: RegExpExecArray | null;
-        while ((m = STANDALONE_HEX_64.exec(content)) !== null) {
-          if (!isKnownSafeHexContext(content, m.index, m[0])) {
-            suspiciousCount++;
-          }
+        break;
+      }
+    }
+
+    if (HARDCODED_KEY_ASSIGNMENT.test(content)) {
+      findings.push({
+        file: relPath,
+        reason: "Contains hardcoded 32-byte PRIVATE_KEY hex assignment",
+      });
+    }
+
+    GENERIC_KEY_ASSIGNMENT.lastIndex = 0;
+    let generic: RegExpExecArray | null;
+    let genericHit = false;
+    while ((generic = GENERIC_KEY_ASSIGNMENT.exec(content)) !== null) {
+      if (!isDummyKeyHex(generic[1]!)) {
+        genericHit = true;
+        break;
+      }
+    }
+    if (genericHit) {
+      findings.push({
+        file: relPath,
+        reason: "Contains a 32-byte hex assigned to a private/secret key name",
+      });
+    }
+
+    if (!HEX_WARNING_ALLOWLIST_PATHS.some((re) => re.test(relPath))) {
+      STANDALONE_HEX_64.lastIndex = 0;
+      let suspiciousCount = 0;
+      let m: RegExpExecArray | null;
+      while ((m = STANDALONE_HEX_64.exec(content)) !== null) {
+        const literal = m[0];
+        if (knownTxHashes.has(literal.toLowerCase())) continue;
+        if (!isKnownSafeHexContext(content, m.index, literal)) {
+          suspiciousCount++;
         }
-        if (suspiciousCount > 0) {
-          const isCodeDir =
-            relPath.startsWith("src/") || relPath.startsWith("examples/");
-          const entry: SecretFinding = {
-            file: relPath,
-            reason: `Contains ${suspiciousCount} unexplained 32-byte hex literal(s) outside txHash/explorer context — verify none is a private key`,
-          };
-          if (isCodeDir) {
-            findings.push(entry);
-          } else {
-            warnings.push(entry);
-          }
-        }
+      }
+      if (suspiciousCount > 0) {
+        findings.push({
+          file: relPath,
+          reason: `Contains ${suspiciousCount} unexplained 32-byte hex literal(s) outside txHash/explorer context — verify none is a private key`,
+        });
       }
     }
   }
 
-  await walk(rootDir);
-
   return {
     passed: findings.length === 0,
-    filesScanned,
+    filesScanned: files.length,
     findings,
     warnings,
+    configuredSecretsLoaded: configuredSecrets.length > 0,
   };
 }

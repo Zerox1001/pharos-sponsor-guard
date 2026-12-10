@@ -1,0 +1,70 @@
+# Changelog — pharos-sponsor-guard
+
+All notable changes are documented here. This project follows the Atlantic
+testnet v0.19.0 sponsored-transaction (type 0x53) specification conventions.
+
+## [1.1.2] — 10 Dec 2026
+
+Post-audit hardening release (full findings M1–M4 / L1–L14 against v1.1.1).
+The v1.1.0 live on-chain proof in `SUBMISSION_PROOF.md` is unchanged and remains
+valid: no change below alters live-case outcomes for the submitted evidence set.
+`runBoundaryVerification` is no longer re-exported from the package barrel
+(L10) — import it from `dist/verify/runner.js`.
+
+### Fixed — Medium
+
+- **M1 Key-less dry-run:** `verify --dry-run` without keys now seeds the public
+  A/B/C proof addresses (`CHALLENGE_PUBLIC_ACCOUNTS`) for read-only preflight
+  predictions against real budgets instead of zero-budget dummies (previously
+  3/5, exit 1). B2 dry-run pass now also requires `willPay` approval. Proof
+  template §4 signposts the key-less reproduction path.
+- **M2 Attribution contradictions:** fallback heuristics now degrade to
+  `SPONSORED_UNRESOLVED` when snapshot/block deltas contradict each other
+  (quota decreased but sender paid full fee; sender paid zero but vault
+  unchanged) instead of guessing. Vault-unchanged inference requires the
+  sender delta to be unavailable.
+- **M3 Secret scan:** unexplained 32-byte hex literals are blocking findings
+  in docs/JSON too (previously warning-only outside code); two-pass scan
+  exempts known transaction hashes (JSON `txHash` fields + `/tx/` URLs)
+  anywhere; generic `privateKey`/`secretKey` assignment detection with
+  dummy-fixture exemption; result now reports `configuredSecretsLoaded`.
+- **M4 Gas sizing:** preflight also tries payer-aware `eth_estimateGas`
+  (`payer`/`payerData` fields, spec-recommended) and keeps the
+  estimate + 65k willPay heuristic as a floor (max of both, sanity-bounded).
+
+### Fixed — Low
+
+- **L1** README no longer states a stale unit-test count.
+- **L2** `validateSponsoredTxFields` bounds `value` to uint256, validates
+  `data`/`payerData` hex, and checks access-list address/key sizes.
+- **L3** `computeIntrinsicGas` includes EIP-3860 initcode word cost on creation.
+- **L4** `selectFeeParams`: vault gas-price cap now wins over the baseFee floor.
+- **L5** Known-but-unmined transactions classify as `PENDING_NOT_INCLUDED`
+  (`status: "pending"`, `sponsorApproved: null`) instead of rejected.
+- **L6** Pool monitor: `lockedBalanceOf`/`withdrawalOf` read failures degrade
+  to a CRITICAL snapshot for that sponsor instead of aborting the run;
+  runway text no longer hardcodes a gas assumption.
+- **L7** Runner A1/A2: pre-broadcast captures and signing moved inside the
+  try/catch, so failures still produce complete reports.
+- **L8** Relayer example blocks WARN verdicts by default (matching
+  `guardedSend`); `allowWarn` opt-in added.
+- **L9** CLI `attribute` continues past a failing hash (exit 1 at end);
+  CLI `budget` tolerates sponsors without `remainingBudgetWei`.
+- **L10** Barrel no longer re-exports `./verify/runner.js` (node:fs) into SDK bundles.
+- **L11** Preflight fails when `maxGasPriceOf(payer)` is 0 (no cap configured).
+- **L12** Preflight nonce mismatch is FAIL (was WARN); `guardedSend` already
+  blocked WARNs by default, so broadcast behavior is unchanged.
+- **L13** RLP scalar decode rejects single-zero `0x00` as non-canonical.
+- **L14** Test mocks documented as shape stubs; live paths covered by the
+  on-chain proof and CLI live checks.
+
+### Changed
+
+- **I4** Proof `producedByCommit` auto-detects `v<package.json version>` when
+  `PROOF_COMMIT` is unset.
+
+## [1.1.1] — 10 Dec 2026
+
+Frozen Build Gasless on Pharos submission (live proof produced with v1.1.0).
+`guardedSend` preserves `txHash` with `status: "unconfirmed"` when receipt
+lookup fails after broadcast.

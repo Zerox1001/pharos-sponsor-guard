@@ -61,6 +61,18 @@ export const ATLANTIC_CONTRACTS = {
   referenceApp: "0x8C8bd92385A2945b1C9Dc3e6E33b4b24E09c0983" as Address,
 } as const;
 
+/**
+ * Public ChallengeSponsor A/B/C wallet addresses from the live boundary proof
+ * (SUBMISSION_PROOF.md). Used ONLY to seed read-only dry-run preflights when no
+ * private keys are loaded, so `verify --dry-run` can demonstrate real
+ * ALLOW/BLOCK predictions key-lessly. Never used for signing/broadcasting.
+ */
+export const CHALLENGE_PUBLIC_ACCOUNTS = {
+  accountA: "0x6b176265Ad5e7c71e1F5cA777AeCDF1402D8a8Bf" as Address,
+  accountB: "0x795F5Bb699f7248D5ADb818b152543be7ECceb2b" as Address,
+  accountC: "0xEfE928df91bd730b25C065bcf1cC533E25CE11b2" as Address,
+} as const;
+
 /** Pre-encoded ReferenceApp calldata for Step 2 exercises: run(uint256) selector 0xa444f5e9. */
 export const REFERENCE_APP_CALLDATA = {
   allowedSelector: "0xa444f5e9" as Hex,

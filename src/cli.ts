@@ -22,7 +22,7 @@ program
   .description(
     "Preflight guard, receipt fee-attribution parser, sponsor pool monitor, and boundary verifier for Pharos 0x53 sponsored transactions.",
   )
-  .version("1.1.1");
+  .version("1.1.2");
 
 function printJson(obj: unknown): void {
   console.log(
@@ -126,12 +126,23 @@ program
   .action(async (txHashes: string[], opts) => {
     const client = createPharosClient(opts.rpc);
     const results = [];
+    let anyFailed = false;
     for (const hash of txHashes) {
-      const res = await attributeTransactionFee(
-        client,
-        hash as Hex,
-        getAddress(opts.registry),
-      );
+      let res;
+      try {
+        res = await attributeTransactionFee(
+          client,
+          hash as Hex,
+          getAddress(opts.registry),
+        );
+      } catch (err) {
+        // L9: one bad hash must not abort attribution of the remaining hashes.
+        anyFailed = true;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`\n=== ${hash} ===\nAttribution failed: ${msg}`);
+        results.push({ txHash: hash, error: msg });
+        continue;
+      }
       results.push(res);
       if (!opts.json) {
         console.log(`\n=== ${res.txHash} ===`);
@@ -153,6 +164,7 @@ program
       }
     }
     if (opts.json) printJson(results);
+    if (anyFailed) process.exitCode = 1;
   });
 
 // ── 3. monitor ──────────────────────────────────────────────────────────────
@@ -324,12 +336,14 @@ program
         await Promise.all([
           client.getTransactionCount({ address, blockTag: "latest" }),
           client.getBalance({ address, blockTag: "latest" }),
-          client.readContract({
-            address: sponsor,
-            abi: CHALLENGE_SPONSOR_ABI,
-            functionName: "remainingBudgetWei",
-            args: [address],
-          }),
+          client
+            .readContract({
+              address: sponsor,
+              abi: CHALLENGE_SPONSOR_ABI,
+              functionName: "remainingBudgetWei",
+              args: [address],
+            })
+            .catch(() => null),
           client
             .readContract({
               address: sponsor,
@@ -346,7 +360,8 @@ program
         ordinaryBalanceWei,
         ordinaryBalancePros: formatEther(ordinaryBalanceWei),
         remainingBudgetWei,
-        remainingBudgetPros: formatEther(remainingBudgetWei),
+        remainingBudgetPros:
+          remainingBudgetWei !== null ? formatEther(remainingBudgetWei) : null,
         granted,
       });
     }
@@ -356,7 +371,7 @@ program
       console.log(`\nChallengeSponsor (${sponsor}) @ block #${block.number}:`);
       for (const r of rows) {
         console.log(
-          `  ${r.address} | nonce=${r.nonce} | balance=${r.ordinaryBalancePros} PROS | budget=${r.remainingBudgetPros} PROS (granted=${r.granted})`,
+          `  ${r.address} | nonce=${r.nonce} | balance=${r.ordinaryBalancePros} PROS | budget=${r.remainingBudgetPros !== null ? `${r.remainingBudgetPros} PROS` : "unknown (sponsor has no remainingBudgetWei)"} (granted=${r.granted})`,
         );
       }
     }

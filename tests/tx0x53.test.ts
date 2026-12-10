@@ -181,6 +181,39 @@ describe("Pharos 0x53 Sponsored Transaction Codec & Official Spec Vector", () =>
     };
     expect(computeIntrinsicGas(tx)).toBe(21_000n + 20n + 24n);
   });
+
+  it("rejects value above uint256 and malformed access-list entries; adds EIP-3860 initcode cost on creation", () => {
+    const base: SponsoredTxUnsigned = {
+      chainId: 688689n,
+      nonce: 0n,
+      maxPriorityFeePerGas: 1n,
+      maxFeePerGas: 10n,
+      gasLimit: 100_000n,
+      to: "0x78e4F60a08118F57b63f063bAC296cC38a4adA66",
+      value: 0n,
+      data: "0x",
+      accessList: [],
+      payer: "0x78e4F60a08118F57b63f063bAC296cC38a4adA66",
+      payerData: "0x",
+    };
+    const errs = validateSponsoredTxFields({
+      ...base,
+      value: 2n ** 256n,
+      accessList: [
+        {
+          address: "0x1234" as SponsoredTxUnsigned["payer"],
+          storageKeys: ["0x00"],
+        },
+      ],
+    });
+    expect(errs.some((e) => e.includes("value out of uint256"))).toBe(true);
+    expect(errs.some((e) => e.includes("accessList address"))).toBe(true);
+    expect(errs.some((e) => e.includes("storage key"))).toBe(true);
+
+    const creation = computeIntrinsicGas({ ...base, to: null, data: "0x" + "00".repeat(32) });
+    // 21000 base + 32000 creation + 32 bytes * 4 calldata + 1 word * 2 initcode
+    expect(creation).toBe(21_000n + 32_000n + 128n + 2n);
+  });
 });
 
 describe("PaymentContext & ISponsor.willPay Return Validation", () => {

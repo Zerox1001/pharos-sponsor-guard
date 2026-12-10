@@ -129,21 +129,25 @@ export async function snapshotSponsorPools(
 
   for (const item of sponsors) {
     const sponsor = getAddress(item.address);
-    const [code, lockedBalance, withdrawal, owner, vaultMaxGasPrice] =
+    const [code, lockedBalanceRaw, withdrawalRaw, owner, vaultMaxGasPrice] =
       await Promise.all([
         client.getCode({ address: sponsor }),
-        client.readContract({
-          address: sponsorRegistry,
-          abi: SPONSOR_REGISTRY_ABI,
-          functionName: "lockedBalanceOf",
-          args: [sponsor],
-        }),
-        client.readContract({
-          address: sponsorRegistry,
-          abi: SPONSOR_REGISTRY_ABI,
-          functionName: "withdrawalOf",
-          args: [sponsor],
-        }),
+        client
+          .readContract({
+            address: sponsorRegistry,
+            abi: SPONSOR_REGISTRY_ABI,
+            functionName: "lockedBalanceOf",
+            args: [sponsor],
+          })
+          .catch(() => null),
+        client
+          .readContract({
+            address: sponsorRegistry,
+            abi: SPONSOR_REGISTRY_ABI,
+            functionName: "withdrawalOf",
+            args: [sponsor],
+          })
+          .catch(() => null),
         client
           .readContract({
             address: sponsor,
@@ -163,6 +167,10 @@ export async function snapshotSponsorPools(
 
     const payerKind: "EOA" | "CONTRACT" =
       code && code !== "0x" ? "CONTRACT" : "EOA";
+    // Read failures degrade to a CRITICAL snapshot for this sponsor only,
+    // instead of aborting the whole monitor run (L6).
+    const lockedBalance = lockedBalanceRaw ?? 0n;
+    const withdrawal = withdrawalRaw ?? ([0n, 0n] as const);
     const pendingWithdrawalWei = withdrawal[0];
     const withdrawalUnlockAt = withdrawal[1];
 
@@ -180,6 +188,18 @@ export async function snapshotSponsorPools(
     const alerts: string[] = [];
     let health: PoolHealth = "HEALTHY";
 
+    if (lockedBalanceRaw === null) {
+      health = "CRITICAL";
+      alerts.push(
+        `Could not read lockedBalanceOf(${sponsor}) from SponsorRegistry ${sponsorRegistry} — balance unknown (shown as 0)`,
+      );
+    }
+    if (withdrawalRaw === null) {
+      health = "CRITICAL";
+      alerts.push(
+        `Could not read withdrawalOf(${sponsor}) from SponsorRegistry ${sponsorRegistry} — pending-withdrawal state unknown`,
+      );
+    }
     if (registryPaused === true) {
       health = "CRITICAL";
       alerts.push("SponsorRegistry is PAUSED — all sponsorships halted");
@@ -268,7 +288,7 @@ export function formatPoolSnapshotText(snap: SponsorPoolSnapshot): string {
     `  Water Level Floor:  ${snap.waterLevelWei !== null ? `${formatEther(snap.waterLevelWei)} PROS` : "n/a"}`,
     `  Margin Above Floor: ${snap.marginAboveWaterLevelWei !== null ? `${formatEther(snap.marginAboveWaterLevelWei)} PROS` : "n/a"}`,
     `  Pending Withdrawal: ${formatEther(snap.pendingWithdrawalWei)} PROS (unlockAt: ${snap.withdrawalUnlockAt})`,
-    `  Est. Tx Runway:     ~${snap.estimatedTxRunway.toLocaleString()} txs (from spendable margin @ 150k gas/tx)`,
+    `  Est. Tx Runway:     ~${snap.estimatedTxRunway.toLocaleString()} txs (from spendable margin @ current baseFee)`,
     `  Registry Paused:    ${snap.registryPaused === null ? "unknown" : snap.registryPaused}`,
   ];
   if (snap.alerts.length > 0) {

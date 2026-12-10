@@ -143,8 +143,10 @@ export async function runPreflightGuard(
   const senderIssues: string[] = [];
   const senderWarnings: string[] = [];
   if (BigInt(senderNonce) !== tx.nonce) {
-    senderWarnings.push(
-      `nonce mismatch: tx.nonce=${tx.nonce}, on-chain nonce=${senderNonce} (tx may be queued or stale)`,
+    // FAIL (not WARN): a stale/queued 0x53 nonce burns the sender's nonce+gas on
+    // decline, so guardedSend must never broadcast a mismatched nonce.
+    senderIssues.push(
+      `nonce mismatch: tx.nonce=${tx.nonce}, on-chain nonce=${senderNonce} (stale or queued nonce — refresh before broadcasting)`,
     );
   }
   // Per spec: sender MUST have empty code or EIP-7702 delegation code (0xef0100...)
@@ -262,6 +264,10 @@ export async function runPreflightGuard(
   if (vaultMaxGasPrice === null) {
     vaultWarns.push(
       `Could not read maxGasPriceOf(${payer}) from SponsorRegistry ${sponsorRegistry} — water-level and gas-price cap checks unavailable`,
+    );
+  } else if (vaultMaxGasPrice === 0n) {
+    vaultFails.push(
+      `maxGasPriceOf(${payer}) is 0 — no gas-price cap configured on SponsorRegistry (sponsorship disabled)`,
     );
   } else if (vaultMaxGasPrice > 0n && tx.maxFeePerGas > vaultMaxGasPrice) {
     vaultFails.push(
@@ -436,12 +442,55 @@ export async function runPreflightGuard(
           data: tx.data,
           value: tx.value,
         });
-        // Add payerData calldata gas + headroom for willPay execution + Pharos refund buffer
+        // Add payerData calldata gas + headroom for willPay execution + Pharos refund buffer.
+        // M4 fix: also try a payer-aware eth_estimateGas (payer/payerData fields) per spec
+        // guidance so heavy custom sponsors size accurately; keep the heuristic total as a
+        // floor and take the max, so an RPC that silently ignores the extra fields (or a
+        // mock) cannot undersize the limit. Implausible results (>100M gas, e.g. a tx hash
+        // returned by a naive mock) are discarded.
         const payerDataExtraGas =
           computeIntrinsicGas(tx) -
           computeIntrinsicGas({ ...tx, payerData: "0x" });
         const willPayOverhead = payerKind === "CONTRACT" ? 65_000n : 0n;
-        const rawTotal = estimated + payerDataExtraGas + willPayOverhead;
+        const heuristicTotal = estimated + payerDataExtraGas + willPayOverhead;
+        let payerAwareEstimate: bigint | null = null;
+        try {
+          const req = (
+            client as unknown as {
+              request?: (args: {
+                method: string;
+                params: unknown;
+              }) => Promise<unknown>;
+            }
+          ).request;
+          if (typeof req === "function") {
+            const raw = await req({
+              method: "eth_estimateGas",
+              params: [
+                {
+                  from: sender,
+                  to: tx.to,
+                  data: tx.data,
+                  value: `0x${tx.value.toString(16)}`,
+                  payer: tx.payer,
+                  payerData: tx.payerData,
+                },
+              ],
+            });
+            if (typeof raw === "string" && /^0x[0-9a-fA-F]+$/.test(raw)) {
+              const parsed = BigInt(raw);
+              if (parsed > 0n && parsed <= 100_000_000n) {
+                payerAwareEstimate = parsed;
+              }
+            }
+          }
+        } catch {
+          payerAwareEstimate = null;
+        }
+        const rawTotal =
+          payerAwareEstimate !== null && payerAwareEstimate > heuristicTotal
+            ? payerAwareEstimate
+            : heuristicTotal;
         recommendedGasLimit =
           (rawTotal * BigInt(gasBufferPercent)) / 100n;
 

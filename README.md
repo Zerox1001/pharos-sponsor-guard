@@ -76,7 +76,7 @@ All 6 boundary and attribution cases were executed live against `ChallengeSponso
 
 ```bash
 npm ci
-npm test          # Runs 24 unit tests (including official Pharos 0x53 spec vector)
+npm test          # Runs the vitest unit suite (incl. official Pharos 0x53 spec vector)
 npm run build     # Compiles TypeScript SDK & CLI to dist/
 npm run demo      # Offline no-keys demo (clearly labeled mocked data)
 ```
@@ -156,7 +156,7 @@ Executes the full Step 2 boundary suite against `ChallengeSponsor` + `ReferenceA
 - **Bonus C (Concurrent Micro-Pool Race, optional):** Fires 2 concurrent `0x53` requests against a 1-slot micro-pool and verifies from in-block order that at most 1 is approved
 
 ```bash
-# Dry-run (read-only live RPC snapshots & preflight checks, zero quota spent):
+# Dry-run (key-less: seeds the public A/B/C proof addresses for read-only preflight predictions vs real budgets, zero quota spent):
 npm run verify -- --dry-run
 
 # Live on-chain verification (requires .env with Accounts A, B, C & Target App):

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
@@ -23,6 +24,7 @@ import {
 import { CHALLENGE_SPONSOR_ABI, SPONSOR_REGISTRY_ABI } from "../protocol/abis.js";
 import {
   ATLANTIC_CONTRACTS,
+  CHALLENGE_PUBLIC_ACCOUNTS,
   PHAROS_ATLANTIC,
   REFERENCE_APP_CALLDATA,
   explorerTxUrl,
@@ -156,6 +158,22 @@ async function captureAccountSnapshot(
   };
 }
 
+/**
+ * Reports which code produced a proof: explicit PROOF_COMMIT override wins;
+ * otherwise falls back to `v<package.json version>` (layout-agnostic for both
+ * src/ via tsx and dist/ builds, which are both two levels below the root).
+ */
+function detectProducedByCommit(): string | undefined {
+  if (process.env.PROOF_COMMIT) return process.env.PROOF_COMMIT;
+  try {
+    const raw = readFileSync(new URL("../../package.json", import.meta.url), "utf8");
+    const pkg = JSON.parse(raw) as { version?: string };
+    return pkg.version ? `v${pkg.version}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function selectFeeParams(
   baseFee: bigint,
   vaultMaxGasPrice: bigint | null,
@@ -169,14 +187,14 @@ function selectFeeParams(
   const tip = 0n;
   let maxFee = baseFee > 0n ? (baseFee * 12n) / 10n + oneGwei : oneGwei;
   if (maxFee < oneGwei) maxFee = oneGwei;
-  if (
-    vaultMaxGasPrice !== null &&
-    vaultMaxGasPrice > 0n &&
-    maxFee > vaultMaxGasPrice
-  ) {
-    maxFee = vaultMaxGasPrice;
-  }
-  if (baseFee > 0n && maxFee < baseFee) {
+  if (vaultMaxGasPrice !== null && vaultMaxGasPrice > 0n) {
+    // Cap wins over the baseFee floor: when cap < baseFee sponsorship is
+    // impossible this block; signing above the cap would only be rejected
+    // pre-inclusion (L4 — previously the floor re-raised maxFee above the cap).
+    if (maxFee > vaultMaxGasPrice) {
+      maxFee = vaultMaxGasPrice;
+    }
+  } else if (baseFee > 0n && maxFee < baseFee) {
     maxFee = baseFee;
   }
   return {
@@ -264,32 +282,38 @@ export async function runBoundaryVerification(
   });
 
   const initialAccounts: AccountSnapshot[] = [];
-  if (accA) {
+  // M1 fix: in dry-run without keys, seed snapshots with the PUBLIC A/B/C proof
+  // addresses so preflight predictions are demonstrated against real on-chain
+  // budgets (read-only; nothing is signed or broadcast in dry-run).
+  const snapshotAddrA = accA?.address ?? (dryRun ? CHALLENGE_PUBLIC_ACCOUNTS.accountA : null);
+  const snapshotAddrB = accB?.address ?? (dryRun ? CHALLENGE_PUBLIC_ACCOUNTS.accountB : null);
+  const snapshotAddrC = accC?.address ?? (dryRun ? CHALLENGE_PUBLIC_ACCOUNTS.accountC : null);
+  if (snapshotAddrA) {
     initialAccounts.push(
       await captureAccountSnapshot(
         opts.client,
         "Account A (Experiments)",
-        accA.address,
+        snapshotAddrA,
         challengeSponsor,
       ),
     );
   }
-  if (accB) {
+  if (snapshotAddrB) {
     initialAccounts.push(
       await captureAccountSnapshot(
         opts.client,
         "Account B (Control)",
-        accB.address,
+        snapshotAddrB,
         challengeSponsor,
       ),
     );
   }
-  if (accC) {
+  if (snapshotAddrC) {
     initialAccounts.push(
       await captureAccountSnapshot(
         opts.client,
         "Account C (Zero-Quota)",
-        accC.address,
+        snapshotAddrC,
         challengeSponsor,
       ),
     );
@@ -297,12 +321,9 @@ export async function runBoundaryVerification(
 
   const cases: BoundaryCaseOutcome[] = [];
 
-  const senderAAddr: Address =
-    accA?.address ?? "0x000000000000000000000000000000000000000A";
-  const senderBAddr: Address =
-    accB?.address ?? "0x000000000000000000000000000000000000000B";
-  const senderCAddr: Address =
-    accC?.address ?? "0x000000000000000000000000000000000000000C";
+  const senderAAddr: Address = snapshotAddrA ?? accA?.address ?? "0x000000000000000000000000000000000000000A";
+  const senderBAddr: Address = snapshotAddrB ?? accB?.address ?? "0x000000000000000000000000000000000000000B";
+  const senderCAddr: Address = snapshotAddrC ?? accC?.address ?? "0x000000000000000000000000000000000000000C";
 
   // Helper to build an unsigned 0x53 tx at current pending nonce (avoids nonce collisions if a prior tx is slow to mine)
   const buildTx = async (params: {
@@ -395,15 +416,15 @@ export async function runBoundaryVerification(
     };
 
     if (!dryRun && opts.accountCPrivateKey) {
-      const [cBefore, aQuotaBefore] = await Promise.all([
-        captureSenderState(senderCAddr),
-        readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
-      ]);
-      const { raw } = await signSponsoredTxAsSender(
-        txA1,
-        opts.accountCPrivateKey,
-      );
       try {
+        const [cBefore, aQuotaBefore] = await Promise.all([
+          captureSenderState(senderCAddr),
+          readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
+        ]);
+        const { raw } = await signSponsoredTxAsSender(
+          txA1,
+          opts.accountCPrivateKey,
+        );
         const hash = await sendRawSponsoredTx(opts.client, raw);
         const receipt = await waitForRawReceipt(opts.client, hash, 30_000);
         const [cAfter, aQuotaAfter] = await Promise.all([
@@ -494,12 +515,12 @@ export async function runBoundaryVerification(
     };
 
     if (!dryRun && opts.accountAPrivateKey) {
-      const aBefore = await captureSenderState(senderAAddr);
-      const { raw } = await signSponsoredTxAsSender(
-        txA2,
-        opts.accountAPrivateKey,
-      );
       try {
+        const aBefore = await captureSenderState(senderAAddr);
+        const { raw } = await signSponsoredTxAsSender(
+          txA2,
+          opts.accountAPrivateKey,
+        );
         const hash = await sendRawSponsoredTx(opts.client, raw);
         const receipt = await waitForRawReceipt(opts.client, hash, 30_000);
         const aAfter = await captureSenderState(senderAAddr);
@@ -640,7 +661,7 @@ export async function runBoundaryVerification(
       id: "B2_APP_REVERT_ATTRIBUTION",
       title:
         "Case B2: Account A intentional app-level revert (ReferenceApp.run(0) — sponsor charged & quota consumed)",
-      passed: dryRun ? detectedRevertDrain : false,
+      passed: dryRun ? detectedRevertDrain && willPayWouldApprove : false,
       preflightVerdict: preflight.verdict,
       notes: [
         `Preflight Revert-Drain Guard detected revert: ${detectedRevertDrain} (willPay still approved: ${willPayWouldApprove}).`,
@@ -934,32 +955,32 @@ export async function runBoundaryVerification(
     }),
   ]);
   const finalAccounts: AccountSnapshot[] = [];
-  if (accA) {
+  if (snapshotAddrA) {
     finalAccounts.push(
       await captureAccountSnapshot(
         opts.client,
         "Account A (Experiments)",
-        accA.address,
+        snapshotAddrA,
         challengeSponsor,
       ),
     );
   }
-  if (accB) {
+  if (snapshotAddrB) {
     finalAccounts.push(
       await captureAccountSnapshot(
         opts.client,
         "Account B (Control)",
-        accB.address,
+        snapshotAddrB,
         challengeSponsor,
       ),
     );
   }
-  if (accC) {
+  if (snapshotAddrC) {
     finalAccounts.push(
       await captureAccountSnapshot(
         opts.client,
         "Account C (Zero-Quota)",
-        accC.address,
+        snapshotAddrC,
         challengeSponsor,
       ),
     );
@@ -967,7 +988,7 @@ export async function runBoundaryVerification(
 
   const report: VerificationReport = {
     generatedAt: new Date().toISOString(),
-    producedByCommit: process.env.PROOF_COMMIT || undefined,
+    producedByCommit: detectProducedByCommit(),
     mode: dryRun ? "DRY_RUN" : "LIVE",
     network: PHAROS_ATLANTIC.name,
     chainId: PHAROS_ATLANTIC.chainId.toString(),

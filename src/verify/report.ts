@@ -203,12 +203,21 @@ ${boundarySummaryLines}
 
 ## 4. Independent Reproduction Commands
 
+Key-less path (no submitter keys needed — dry-run seeds the public A/B/C proof
+addresses above for read-only preflight predictions, zero quota spent):
+
 \`\`\`bash
-cp .env.example .env   # Populate held-back A / B / C test keys (never commit .env)
 npm ci
 npm test
 npm run build
-npm run verify -- --dry-run   # Read-only preflight check (zero quota spent)
+npm run verify -- --dry-run   # Seeds public A/B/C addresses; ALLOW/BLOCK predictions vs real budgets
+npm run attribute -- <txHash from §1>   # Standalone fee attribution per hash (archive RPC)
+\`\`\`
+
+Keyed path (submitter-held A/B/C test keys; never commit .env):
+
+\`\`\`bash
+cp .env.example .env   # Populate held-back A / B / C test keys (never commit .env)
 npm run verify                # Live on-chain verification against ChallengeSponsor
 \`\`\`
 
