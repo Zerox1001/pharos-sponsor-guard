@@ -13,12 +13,43 @@ import {
 
 export type PoolHealth = "HEALTHY" | "WARNING" | "CRITICAL";
 
+export interface WaterLevelStatus {
+  waterLevelWei: bigint | null;
+  marginAboveWaterLevelWei: bigint | null;
+  belowWaterLevel: boolean;
+}
+
+/**
+ * Computes the SponsorRegistry water-level floor (`waterLevelGasUnits * maxGasPriceOf(payer)`)
+ * and spendable margin above it. Shared by both the pool monitor and the preflight guard.
+ */
+export function computeVaultWaterLevel(
+  lockedBalanceWei: bigint,
+  vaultMaxGasPriceWei: bigint | null,
+  waterLevelGasUnits: bigint = ATLANTIC_WATER_LEVEL_GAS_UNITS,
+): WaterLevelStatus {
+  if (vaultMaxGasPriceWei === null || vaultMaxGasPriceWei <= 0n) {
+    return {
+      waterLevelWei: null,
+      marginAboveWaterLevelWei: null,
+      belowWaterLevel: false,
+    };
+  }
+  const waterLevelWei = vaultMaxGasPriceWei * waterLevelGasUnits;
+  const marginAboveWaterLevelWei = lockedBalanceWei - waterLevelWei;
+  return {
+    waterLevelWei,
+    marginAboveWaterLevelWei,
+    belowWaterLevel: marginAboveWaterLevelWei < 0n,
+  };
+}
+
 export interface SponsorPoolSnapshot {
   timestamp: string;
   blockNumber: bigint;
   baseFeePerGasWei: bigint;
   sponsorRegistry: Address;
-  registryPaused: boolean;
+  registryPaused: boolean | null;
   chainConfigAddress: Address | null;
   sponsor: Address;
   label?: string;
@@ -80,7 +111,7 @@ export async function snapshotSponsorPools(
         abi: SPONSOR_REGISTRY_ABI,
         functionName: "paused",
       })
-      .catch(() => false),
+      .catch(() => null),
     client
       .readContract({
         address: sponsorRegistry,
@@ -135,12 +166,8 @@ export async function snapshotSponsorPools(
     const pendingWithdrawalWei = withdrawal[0];
     const withdrawalUnlockAt = withdrawal[1];
 
-    const waterLevelWei =
-      vaultMaxGasPrice !== null && vaultMaxGasPrice > 0n
-        ? vaultMaxGasPrice * waterLevelGasUnits
-        : null;
-    const marginAboveWaterLevelWei =
-      waterLevelWei !== null ? lockedBalance - waterLevelWei : null;
+    const { waterLevelWei, marginAboveWaterLevelWei, belowWaterLevel } =
+      computeVaultWaterLevel(lockedBalance, vaultMaxGasPrice, waterLevelGasUnits);
     const spendableWei =
       marginAboveWaterLevelWei !== null
         ? marginAboveWaterLevelWei > 0n
@@ -153,9 +180,20 @@ export async function snapshotSponsorPools(
     const alerts: string[] = [];
     let health: PoolHealth = "HEALTHY";
 
-    if (registryPaused) {
+    if (registryPaused === true) {
       health = "CRITICAL";
       alerts.push("SponsorRegistry is PAUSED — all sponsorships halted");
+    } else if (registryPaused === null) {
+      if (health === "HEALTHY") health = "WARNING";
+      alerts.push(
+        `Could not read paused() from SponsorRegistry ${sponsorRegistry} — pause state unknown`,
+      );
+    }
+    if (vaultMaxGasPrice === null) {
+      if (health === "HEALTHY") health = "WARNING";
+      alerts.push(
+        `Could not read maxGasPriceOf(${sponsor}) from SponsorRegistry — water-level floor check unavailable`,
+      );
     }
     if (pendingWithdrawalWei > 0n) {
       health = "CRITICAL";
@@ -164,7 +202,7 @@ export async function snapshotSponsorPools(
       );
     }
     if (waterLevelWei !== null && marginAboveWaterLevelWei !== null) {
-      if (marginAboveWaterLevelWei < 0n) {
+      if (belowWaterLevel) {
         health = "CRITICAL";
         alerts.push(
           `Locked balance (${formatEther(lockedBalance)} PROS) is BELOW SponsorRegistry water level (${formatEther(waterLevelWei)} PROS at ${formatGwei(vaultMaxGasPrice!)} gwei cap) — sponsorship halted (TX_SPONSOR_BELOW_WATER_LEVEL)`,
@@ -197,7 +235,7 @@ export async function snapshotSponsorPools(
       blockNumber: block.number,
       baseFeePerGasWei: baseFee,
       sponsorRegistry,
-      registryPaused: Boolean(registryPaused),
+      registryPaused,
       chainConfigAddress,
       sponsor,
       label: item.label,
@@ -231,7 +269,7 @@ export function formatPoolSnapshotText(snap: SponsorPoolSnapshot): string {
     `  Margin Above Floor: ${snap.marginAboveWaterLevelWei !== null ? `${formatEther(snap.marginAboveWaterLevelWei)} PROS` : "n/a"}`,
     `  Pending Withdrawal: ${formatEther(snap.pendingWithdrawalWei)} PROS (unlockAt: ${snap.withdrawalUnlockAt})`,
     `  Est. Tx Runway:     ~${snap.estimatedTxRunway.toLocaleString()} txs (from spendable margin @ 150k gas/tx)`,
-    `  Registry Paused:    ${snap.registryPaused}`,
+    `  Registry Paused:    ${snap.registryPaused === null ? "unknown" : snap.registryPaused}`,
   ];
   if (snap.alerts.length > 0) {
     lines.push("  Alerts:");

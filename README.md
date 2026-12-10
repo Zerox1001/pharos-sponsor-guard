@@ -42,11 +42,15 @@ All 6 boundary and attribution cases were executed live against `ChallengeSponso
 | **Chain ID / Gas Token** | `688689` / `PROS` |
 | **SponsorRegistry** | `0x6971878d08a820dcd2ac83a879752788ade4f6c5` |
 | **ChainConfig (`cfg()`)** | `0x3100000000000000000000000000000000000000` |
-| **ChallengeSponsor (Step 2)** | `0xfa219F1493D5ee63cEbC266327E40F0A299D431B` |
+| **ChallengeSponsor (`0xfa21…`, Step 2)** | `0xfa219F1493D5ee63cEbC266327E40F0A299D431B` |
 | **ReferenceApp (Step 2 Target)** | `0x8C8bd92385A2945b1C9Dc3e6E33b4b24E09c0983` |
 | **FaucetSponsor (Warmup)** | `0x0873E89858D3B08da1B7Bd63a8846a12FfdB1356` |
 | **TargetedSponsor (Allowlisted Apps)** | `0x78e4F60a08118F57b63f063bAC296cC38a4adA66` |
 | **ISponsor Interface ID** | `0x1e0cf379` (`willPay(PaymentContext)`) |
+
+> **Sponsors & Network Versioning Note:**
+> - **`ChallengeSponsor` (`0xfa219F1493D5ee63cEbC266327E40F0A299D431B`)** is the dedicated Step 2 per-wallet quota sponsor for `ReferenceApp.run(uint256)` (A: `0.02 PROS`, B: `0.01 PROS`, C: `0 PROS`, `maxGasLimitPerTx = 300,000`, `20 gwei` vault cap). **`FaucetSponsor`** (`0x0873…`) is for Step 1 warmup, and **`TargetedSponsor`** (`0x78e4…`) sponsors allowlisted dApp contracts without per-wallet quotas.
+> - **Version & Token Naming:** Pharos Atlantic Testnet `v0.19.0` (Chain ID `688689`) uses the native token symbol **`PROS`** (earlier `v18.0` docs referred to `PHRS`). All addresses, reports, and CLI outputs in this repo target **`v0.19.0` / `PROS`**.
 
 ---
 
@@ -96,6 +100,11 @@ Reconciles exact fee attribution (`SPONSORED_SUCCESS`, `SPONSORED_APP_REVERT`, `
 ```bash
 npm run attribute -- 0xTxHash1 0xTxHash2
 ```
+
+**Attribution Limits & Trade-offs:**
+- **Primary source (`debug_traceTransaction`):** When the RPC exposes `callTracer`, the reconciler inspects the exact `sponsorWillPay` frame (`decisionSource = "debug_trace"`).
+- **Public RPC fallback:** Public endpoints often disable tracing and prune historical `N-1` state. For standalone `attribute <txHash>` calls without pre/post snapshots, if no `QuotaReserved` log is present and historical balances are pruned, the tool returns `SPONSORED_UNRESOLVED` (`feeBearer = "UNRESOLVED"`) rather than guessing.
+- **Block-level vault settlement:** `SponsorRegistry.lockedBalanceOf(payer)` settles aggregate fees across all transactions in a block, so per-tx attribution relies on `QuotaReserved` logs and sender ordinary balance deltas rather than vault delta alone.
 
 ### 3. Sponsor Pool Monitor
 

@@ -189,6 +189,45 @@ describe("6-Stage Preflight Guard", () => {
     expect(vaultCheck?.summary).toContain("pending withdrawal");
     expect(vaultCheck?.summary).toContain("maxGasPriceOf");
   });
+
+  it("blocks when lockedBalance is below SponsorRegistry water level and warns when registry reads fail", async () => {
+    const belowFloorClient = createMockClient({
+      lockedBalance: 395n * 10n ** 18n,
+      maxGasPrice: 20_000_000_000n,
+    });
+    const belowReport = await runPreflightGuard({
+      client: belowFloorClient,
+      tx: makeBaseTx(),
+      sender: SENDER,
+    });
+    expect(belowReport.verdict).toBe("BLOCK");
+    expect(
+      belowReport.checks.find((c) => c.id === "vault_eligibility")?.summary,
+    ).toContain("TX_SPONSOR_BELOW_WATER_LEVEL");
+
+    // Failing paused() and maxGasPriceOf() reads must produce WARN, never silent PASS
+    const baseClient = createMockClient();
+    const flakyRegistryClient = {
+      ...baseClient,
+      readContract: vi.fn(async (args: { functionName: string }) => {
+        if (args.functionName === "paused" || args.functionName === "maxGasPriceOf") {
+          throw new Error("RPC timeout");
+        }
+        return (baseClient.readContract as ReturnType<typeof vi.fn>)(args);
+      }),
+    } as unknown as PublicClient;
+
+    const warnReport = await runPreflightGuard({
+      client: flakyRegistryClient,
+      tx: makeBaseTx(),
+      sender: SENDER,
+    });
+    expect(warnReport.verdict).toBe("WARN");
+    const vaultCheck = warnReport.checks.find((c) => c.id === "vault_eligibility");
+    expect(vaultCheck?.severity).toBe("WARN");
+    expect(vaultCheck?.summary).toContain("paused()");
+    expect(vaultCheck?.summary).toContain("maxGasPriceOf");
+  });
 });
 
 describe("Fee Attribution & Settlement Reconciler", () => {
@@ -461,6 +500,27 @@ describe("Sponsor Pool Monitor", () => {
     });
     expect(critical.health).toBe("CRITICAL");
     expect(critical.alerts[0]).toContain("Pending withdrawal");
+
+    // Failing paused() / maxGasPriceOf() in poolMonitor must produce WARNING, never silent HEALTHY
+    const baseClient = createMockClient({ lockedBalance: 999n * 10n ** 18n });
+    const flakyPoolClient = {
+      ...baseClient,
+      readContract: vi.fn(async (args: { functionName: string }) => {
+        if (args.functionName === "paused" || args.functionName === "maxGasPriceOf") {
+          throw new Error("RPC timeout");
+        }
+        return (baseClient.readContract as ReturnType<typeof vi.fn>)(args);
+      }),
+    } as unknown as PublicClient;
+
+    const [flakySnap] = await snapshotSponsorPools({
+      client: flakyPoolClient,
+      sponsors: [{ address: PAYER, label: "FlakySponsor" }],
+    });
+    expect(flakySnap.health).toBe("WARNING");
+    expect(flakySnap.registryPaused).toBeNull();
+    expect(flakySnap.alerts.some((a) => a.includes("paused()"))).toBe(true);
+    expect(flakySnap.alerts.some((a) => a.includes("maxGasPriceOf"))).toBe(true);
   });
 });
 
@@ -541,7 +601,13 @@ describe("Boundary Verification Runner Resilience", () => {
         submissionProofPath: proofPath,
       });
 
+      const a1 = report.cases.find((c) => c.id === "A1_IDENTITY_SPOOF");
+      const a2 = report.cases.find((c) => c.id === "A2_CALL_ISOLATION");
       const b1 = report.cases.find((c) => c.id === "B1_SPONSORED_SUCCESS");
+      expect(a1?.passed).toBe(false);
+      expect(a1?.broadcastError).toContain("429");
+      expect(a2?.passed).toBe(false);
+      expect(a2?.broadcastError).toContain("429");
       expect(b1?.passed).toBe(false);
       expect(b1?.broadcastError).toContain("429");
 

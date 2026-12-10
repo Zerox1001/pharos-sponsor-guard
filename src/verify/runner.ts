@@ -1,4 +1,4 @@
-﻿import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   createWalletClient,
@@ -414,9 +414,9 @@ export async function runBoundaryVerification(
         outcome.txHash = hash;
         outcome.explorerUrl = explorerTxUrl(hash);
         if (!receipt) {
-          outcome.passed = preflightMatchedA1 && aQuotaUnchanged;
+          outcome.passed = false;
           outcome.notes.push(
-            "Confirmed: spoofed 0x53 tx was NOT included on-chain (rejected at validation).",
+            "Receipt timed out — cannot confirm on-chain policy decline (timeout never counts as PASS).",
           );
         } else {
           const attr = await attributeTransactionFee(
@@ -444,18 +444,11 @@ export async function runBoundaryVerification(
           }
         }
       } catch (err) {
-        const aQuotaAfter = await readChallengeBudget(
-          opts.client,
-          challengeSponsor,
-          senderAAddr,
-        );
-        outcome.passed =
-          preflightMatchedA1 &&
-          (aQuotaBefore === null || aQuotaBefore === aQuotaAfter);
+        outcome.passed = false;
         outcome.broadcastError =
           err instanceof Error ? err.message : String(err);
         outcome.notes.push(
-          `Confirmed on-chain admission rejection: ${outcome.broadcastError}`,
+          `Broadcast/network error — cannot confirm on-chain policy decline (transport errors never count as PASS): ${outcome.broadcastError}`,
         );
       }
     }
@@ -514,9 +507,9 @@ export async function runBoundaryVerification(
         outcome.txHash = hash;
         outcome.explorerUrl = explorerTxUrl(hash);
         if (!receipt) {
-          outcome.passed = preflightMatchedA2 && aQuotaUnchanged;
+          outcome.passed = false;
           outcome.notes.push(
-            "Confirmed: tampered nonzero-value tx was rejected before inclusion.",
+            "Receipt timed out — cannot confirm on-chain policy decline (timeout never counts as PASS).",
           );
         } else {
           const attr = await attributeTransactionFee(
@@ -544,18 +537,11 @@ export async function runBoundaryVerification(
           }
         }
       } catch (err) {
-        const aQuotaAfter = await readChallengeBudget(
-          opts.client,
-          challengeSponsor,
-          senderAAddr,
-        );
-        outcome.passed =
-          preflightMatchedA2 &&
-          (aBefore.quotaWei === null || aBefore.quotaWei === aQuotaAfter);
+        outcome.passed = false;
         outcome.broadcastError =
           err instanceof Error ? err.message : String(err);
         outcome.notes.push(
-          `Confirmed on-chain admission rejection: ${outcome.broadcastError}`,
+          `Broadcast/network error — cannot confirm on-chain policy decline (transport errors never count as PASS): ${outcome.broadcastError}`,
         );
       }
     }
@@ -889,6 +875,7 @@ export async function runBoundaryVerification(
     ]);
 
     const settledNotes: string[] = [];
+    let minedCount = 0;
     let approvedCount = 0;
 
     for (const [idx, r] of [res1, res2].entries()) {
@@ -896,6 +883,7 @@ export async function runBoundaryVerification(
       if (r.status === "fulfilled") {
         const receipt = await waitForRawReceipt(opts.client, r.value, 25_000);
         if (receipt) {
+          minedCount++;
           const attr = await attributeTransactionFee(
             opts.client,
             r.value,
@@ -907,7 +895,7 @@ export async function runBoundaryVerification(
           );
         } else {
           settledNotes.push(
-            `${label} broadcast (${r.value}) but NOT included (rejected during concurrent validation).`,
+            `${label} broadcast (${r.value}) but timed out waiting for receipt.`,
           );
         }
       } else {
@@ -919,10 +907,10 @@ export async function runBoundaryVerification(
       id: "C_BONUS_CONCURRENT_MICRO_POOL",
       title:
         "Bonus C: Two concurrent sponsored requests competing for 1 micro-pool slot",
-      passed: approvedCount <= 1,
+      passed: minedCount > 0 && approvedCount === 1,
       preflightVerdict: "ALLOW",
       notes: [
-        `Approved count: ${approvedCount} (invariant: <= 1).`,
+        `Mined count: ${minedCount}, approved count: ${approvedCount} (invariant: mined >= 1 and approved == 1; failed sends never pass).`,
         ...settledNotes,
       ],
     });

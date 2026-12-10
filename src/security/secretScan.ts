@@ -44,27 +44,18 @@ const HEX_WARNING_ALLOWLIST_PATHS = [
 
 function isKnownSafeHexContext(content: string, matchIndex: number, literal: string): boolean {
   if (/^0x0{63}[01]$/i.test(literal)) return true;
-  const lineStart = content.lastIndexOf("\n", matchIndex) + 1;
-  const lineEndIdx = content.indexOf("\n", matchIndex);
-  const line = content
-    .slice(lineStart, lineEndIdx === -1 ? content.length : lineEndIdx)
+  // Inspect only the immediate prefix before this exact literal (never the whole line)
+  const immediatePrefix = content
+    .slice(Math.max(0, matchIndex - 32), matchIndex)
     .toLowerCase();
-  const prefix = content.slice(Math.max(0, matchIndex - 48), matchIndex).toLowerCase();
 
   return (
-    prefix.includes("/tx/") ||
-    prefix.includes("txhash") ||
-    prefix.includes("transactionhash") ||
-    prefix.includes("blockhash") ||
-    prefix.includes("secp256k1") ||
-    prefix.includes("0xa444f5e9") ||
-    line.includes("pharosscan.xyz/tx/") ||
-    line.includes('"txhash"') ||
-    line.includes('"transactionhash"') ||
-    line.includes('"blockhash"') ||
-    line.includes("**tx hash:**") ||
-    line.includes("target_valid_calldata") ||
-    line.includes("target_revert_calldata")
+    /\/tx\/$/.test(immediatePrefix) ||
+    /"(?:txhash|transactionhash|blockhash)"\s*:\s*"$/.test(immediatePrefix) ||
+    /\*\*tx hash:\*\*\s*\[`$/.test(immediatePrefix) ||
+    /target_(?:valid|revert)_calldata\s*=\s*$/.test(immediatePrefix) ||
+    /0xa444f5e9$/.test(immediatePrefix) ||
+    /secp256k1_[a-z_]*\s*=\s*$/.test(immediatePrefix)
   );
 }
 

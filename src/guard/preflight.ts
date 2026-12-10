@@ -8,6 +8,7 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
+import { computeVaultWaterLevel } from "../monitor/poolMonitor.js";
 import {
   CHALLENGE_DECISION_NAMES,
   CHALLENGE_SPONSOR_ABI,
@@ -211,7 +212,7 @@ export async function runPreflightGuard(
           abi: SPONSOR_REGISTRY_ABI,
           functionName: "paused",
         })
-        .catch(() => false),
+        .catch(() => null),
       client
         .readContract({
           address: sponsorRegistry,
@@ -229,8 +230,12 @@ export async function runPreflightGuard(
   const vaultFails: string[] = [];
   const vaultWarns: string[] = [];
 
-  if (registryPaused) {
+  if (registryPaused === true) {
     vaultFails.push("SponsorRegistry is currently paused");
+  } else if (registryPaused === null) {
+    vaultWarns.push(
+      `Could not read paused() from SponsorRegistry ${sponsorRegistry}`,
+    );
   }
   if (lockedBalance === null) {
     vaultWarns.push(
@@ -245,14 +250,32 @@ export async function runPreflightGuard(
       );
     }
   }
-  if (withdrawal && withdrawal[0] > 0n) {
+  if (withdrawal === null) {
+    vaultWarns.push(
+      `Could not read withdrawalOf(${payer}) from SponsorRegistry ${sponsorRegistry}`,
+    );
+  } else if (withdrawal[0] > 0n) {
     vaultFails.push(
       `Payer has pending withdrawal (${formatEther(withdrawal[0])} PROS); spec requires withdraw_pending_amount == 0`,
     );
   }
-  if (vaultMaxGasPrice !== null && vaultMaxGasPrice > 0n && tx.maxFeePerGas > vaultMaxGasPrice) {
+  if (vaultMaxGasPrice === null) {
+    vaultWarns.push(
+      `Could not read maxGasPriceOf(${payer}) from SponsorRegistry ${sponsorRegistry} — water-level and gas-price cap checks unavailable`,
+    );
+  } else if (vaultMaxGasPrice > 0n && tx.maxFeePerGas > vaultMaxGasPrice) {
     vaultFails.push(
       `tx.maxFeePerGas (${formatGwei(tx.maxFeePerGas)} gwei) exceeds SponsorRegistry maxGasPriceOf (${formatGwei(vaultMaxGasPrice)} gwei)`,
+    );
+  }
+
+  const waterLevel =
+    lockedBalance !== null
+      ? computeVaultWaterLevel(lockedBalance, vaultMaxGasPrice)
+      : { waterLevelWei: null, marginAboveWaterLevelWei: null, belowWaterLevel: false };
+  if (waterLevel.belowWaterLevel && waterLevel.waterLevelWei !== null) {
+    vaultFails.push(
+      `lockedBalance (${formatEther(lockedBalance!)} PROS) is below SponsorRegistry water level (${formatEther(waterLevel.waterLevelWei)} PROS) — node rejects with TX_SPONSOR_BELOW_WATER_LEVEL`,
     );
   }
 
@@ -270,14 +293,17 @@ export async function runPreflightGuard(
         ? vaultFails.join(" | ")
         : vaultWarns.length > 0
           ? vaultWarns.join(" | ")
-          : `lockedBalance=${lockedBalance !== null ? formatEther(lockedBalance) : "?"} PROS, pendingWithdraw=0, maxGasPrice=${vaultMaxGasPrice !== null ? `${formatGwei(vaultMaxGasPrice)} gwei` : "n/a"}, paused=false`,
+          : `lockedBalance=${lockedBalance !== null ? formatEther(lockedBalance) : "?"} PROS, waterLevel=${waterLevel.waterLevelWei !== null ? `${formatEther(waterLevel.waterLevelWei)} PROS` : "n/a"}, pendingWithdraw=0, maxGasPrice=${vaultMaxGasPrice !== null ? `${formatGwei(vaultMaxGasPrice)} gwei` : "n/a"}, paused=false`,
     details: {
       sponsorRegistry,
       payerKind,
       lockedBalanceWei: lockedBalance?.toString() ?? "unknown",
+      waterLevelWei: waterLevel.waterLevelWei?.toString() ?? "unknown",
+      marginAboveWaterLevelWei:
+        waterLevel.marginAboveWaterLevelWei?.toString() ?? "unknown",
       pendingWithdrawalWei: withdrawal ? withdrawal[0].toString() : "unknown",
       vaultMaxGasPriceWei: vaultMaxGasPrice?.toString() ?? "unknown",
-      paused: Boolean(registryPaused),
+      paused: registryPaused === null ? "unknown" : registryPaused,
     },
   });
 
