@@ -627,8 +627,36 @@ describe("Relayer Guard & guardedSend", () => {
       waitForReceipt: false,
     });
     expect(sent.broadcasted).toBe(true);
+    expect(sent.status).toBe("broadcasted");
     expect(sent.txHash).toBe("0x" + "aa".repeat(32));
     expect(sendSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("guardedSend preserves txHash with status=unconfirmed when receipt lookup throws after broadcast", async () => {
+    const key = ("0x" + "11".repeat(32)) as Hex;
+    const txHash = ("0x" + "dd".repeat(32)) as Hex;
+    const flakyReceiptClient = {
+      ...createMockClient(),
+      request: vi.fn(async ({ method }: { method: string }) => {
+        if (method === "eth_sendRawTransaction") return txHash;
+        if (method === "eth_getTransactionReceipt") {
+          throw new Error("RPC socket hang up");
+        }
+        throw new Error(`Unexpected RPC: ${method}`);
+      }),
+    } as unknown as PublicClient;
+
+    const res = await guardedSend({
+      client: flakyReceiptClient,
+      tx: makeBaseTx(),
+      senderPrivateKey: key,
+      waitForReceipt: true,
+    });
+
+    expect(res.broadcasted).toBe(true);
+    expect(res.status).toBe("unconfirmed");
+    expect(res.txHash).toBe(txHash);
+    expect(res.receiptError).toContain("socket hang up");
   });
 });
 

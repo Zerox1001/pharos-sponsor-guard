@@ -8,6 +8,15 @@
 
 ![Pharos Sponsor Guard Terminal Demo](docs/demo.svg)
 
+### Who Paid Gas? (0x53 Outcomes at a Glance)
+
+| Outcome | Receipt Status | Who Paid Gas? | Classification |
+| :--- | :---: | :--- | :--- |
+| **Sponsored success** | `0x1` | **Sponsor vault** (`0 PROS` from sender) | `SPONSORED_SUCCESS` |
+| **App-level revert** (approved `willPay`, target reverted) | `0x0` | **Sponsor vault** (quota still deducted!) | `SPONSORED_APP_REVERT` |
+| **Execution-time sponsor decline** (`willPay` returned `false`) | `0x0` | **Sender** (ordinary balance) | `SPONSOR_DECLINED_SENDER_PAID` |
+| **Rejected before inclusion** (invalid bounds / water level / gas cap) | *Not mined* | **Nobody** (`0 PROS`) | `REJECTED_NOT_INCLUDED` |
+
 ---
 
 ## Why This Tool Exists
@@ -185,14 +194,36 @@ See [examples/guard-relayer.ts](examples/guard-relayer.ts) for a runnable relaye
 ```ts
 import {
   createPharosClient,
-  runPreflightGuard,
-  attributeTransactionFee,
+  guardedSend,
   snapshotSponsorPools,
-  signSponsoredTxAsSender,
   ATLANTIC_CONTRACTS,
+  PHAROS_ATLANTIC,
+  REFERENCE_APP_CALLDATA,
 } from "pharos-sponsor-guard";
 
 const client = createPharosClient();
+
+// 1. Broadcast a 0x53 tx ONLY when preflight & vault_eligibility pass:
+const res = await guardedSend({
+  client,
+  senderPrivateKey: process.env.PRIVATE_KEY_A as `0x${string}`,
+  tx: {
+    chainId: PHAROS_ATLANTIC.chainId,
+    nonce: 0n,
+    maxPriorityFeePerGas: 0n,
+    maxFeePerGas: 2_000_000_000n,
+    gasLimit: 150_000n,
+    to: ATLANTIC_CONTRACTS.referenceApp,
+    value: 0n,
+    data: REFERENCE_APP_CALLDATA.runSuccess,
+    accessList: [],
+    payer: ATLANTIC_CONTRACTS.challengeSponsor,
+    payerData: "0x",
+  },
+});
+// res.status is "blocked" | "broadcasted" | "confirmed" | "unconfirmed" (always preserves res.txHash once sent!)
+
+// 2. Monitor SponsorRegistry vaults against the protocol water-level floor:
 const pools = await snapshotSponsorPools({
   client,
   sponsors: [{ address: ATLANTIC_CONTRACTS.challengeSponsor, label: "ChallengeSponsor" }],

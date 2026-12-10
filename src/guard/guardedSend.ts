@@ -32,11 +32,13 @@ export interface GuardedSendOptions {
 
 export interface GuardedSendResult {
   broadcasted: boolean;
+  status: "blocked" | "broadcasted" | "confirmed" | "unconfirmed";
   preflight: PreflightReport;
   blockedReasons: string[];
   txHash?: Hex;
   receipt?: RawRpcReceipt | null;
   attribution?: FeeAttributionResult;
+  receiptError?: string;
 }
 
 /**
@@ -85,6 +87,7 @@ export async function guardedSend(
       .map((c) => `${c.id}: ${c.summary}`);
     return {
       broadcasted: false,
+      status: "blocked",
       preflight,
       blockedReasons,
     };
@@ -96,23 +99,49 @@ export async function guardedSend(
   if (!shouldWait) {
     return {
       broadcasted: true,
+      status: "broadcasted",
       preflight,
       blockedReasons: [],
       txHash,
     };
   }
 
-  const receipt = await waitForRawReceipt(client, txHash, receiptTimeoutMs);
-  const attribution = receipt
-    ? await attributeTransactionFee(client, txHash, sponsorRegistry)
-    : undefined;
-
-  return {
-    broadcasted: true,
-    preflight,
-    blockedReasons: [],
-    txHash,
-    receipt,
-    attribution,
-  };
+  try {
+    const receipt = await waitForRawReceipt(client, txHash, receiptTimeoutMs);
+    if (!receipt) {
+      return {
+        broadcasted: true,
+        status: "unconfirmed",
+        preflight,
+        blockedReasons: [],
+        txHash,
+        receipt: null,
+        receiptError: `Timed out waiting for receipt after ${receiptTimeoutMs}ms`,
+      };
+    }
+    const attribution = await attributeTransactionFee(
+      client,
+      txHash,
+      sponsorRegistry,
+    );
+    return {
+      broadcasted: true,
+      status: "confirmed",
+      preflight,
+      blockedReasons: [],
+      txHash,
+      receipt,
+      attribution,
+    };
+  } catch (err) {
+    return {
+      broadcasted: true,
+      status: "unconfirmed",
+      preflight,
+      blockedReasons: [],
+      txHash,
+      receipt: null,
+      receiptError: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
