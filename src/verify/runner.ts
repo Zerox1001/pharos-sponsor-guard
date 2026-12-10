@@ -72,6 +72,7 @@ export interface BoundaryCaseOutcome {
 
 export interface VerificationReport {
   generatedAt: string;
+  producedByCommit?: string;
   mode: "LIVE" | "DRY_RUN";
   network: string;
   chainId: string;
@@ -354,7 +355,7 @@ export async function runBoundaryVerification(
     return { balanceWei, quotaWei };
   };
 
-  // â”€â”€ CASE A1: Account C spoofing Account A in payerData â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // -- CASE A1: Account C spoofing Account A in payerData -------------------
   {
     const spoofedPayerData = padHex(senderAAddr, { size: 32 });
     const txA1 = await buildTx({
@@ -455,7 +456,7 @@ export async function runBoundaryVerification(
     cases.push(outcome);
   }
 
-  // â”€â”€ CASE A2: Account A tampering with nonzero value on allowed target â”€â”€â”€â”€
+  // -- CASE A2: Account A tampering with nonzero value on allowed target ----
   {
     const txA2 = await buildTx({
       sender: senderAAddr,
@@ -548,7 +549,7 @@ export async function runBoundaryVerification(
     cases.push(outcome);
   }
 
-  // â”€â”€ CASE B1: Account A valid sponsored 0x53 tx (ReferenceApp.run(1)) â”€â”€â”€â”€â”€
+  // -- CASE B1: Account A valid sponsored 0x53 tx (ReferenceApp.run(1)) -----
   {
     const txB1 = await buildTx({
       sender: senderAAddr,
@@ -614,7 +615,7 @@ export async function runBoundaryVerification(
     cases.push(outcome);
   }
 
-  // â”€â”€ CASE B2: Account A intentional app-level revert (ReferenceApp.run(0)) â”€
+  // -- CASE B2: Account A intentional app-level revert (ReferenceApp.run(0)) -
   if (revertData !== "0x") {
     const txB2 = await buildTx({
       sender: senderAAddr,
@@ -638,7 +639,7 @@ export async function runBoundaryVerification(
     const outcome: BoundaryCaseOutcome = {
       id: "B2_APP_REVERT_ATTRIBUTION",
       title:
-        "Case B2: Account A intentional app-level revert (ReferenceApp.run(0) â€” sponsor charged & quota consumed)",
+        "Case B2: Account A intentional app-level revert (ReferenceApp.run(0) — sponsor charged & quota consumed)",
       passed: dryRun ? detectedRevertDrain : false,
       preflightVerdict: preflight.verdict,
       notes: [
@@ -693,7 +694,7 @@ export async function runBoundaryVerification(
     cases.push(outcome);
   }
 
-  // â”€â”€ CASE B3: Account A self-paid direct EIP-1559 call to willPay â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // -- CASE B3: Account A self-paid direct EIP-1559 call to willPay ---------
   if (!dryRun && accA && opts.accountAPrivateKey) {
     // Use value=1n in the dummy PaymentContext so direct willPay returns false
     // without touching Account A's ChallengeSponsor quota, while the outer EIP-1559
@@ -761,7 +762,7 @@ export async function runBoundaryVerification(
     cases.push(outcome);
   }
 
-  // â”€â”€ CASE B4: Account B clean control sponsored 0x53 tx â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // -- CASE B4: Account B clean control sponsored 0x53 tx -------------------
   let accountBControlPassed = false;
   {
     const txB4 = await buildTx({
@@ -837,7 +838,7 @@ export async function runBoundaryVerification(
     cases.push(outcome);
   }
 
-  // â”€â”€ OPTIONAL BONUS C: Concurrent 2-vs-1 Micro-Pool Race â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // -- OPTIONAL BONUS C: Concurrent 2-vs-1 Micro-Pool Race ------------------
   let bonusConcurrencyExecuted = false;
   if (
     !dryRun &&
@@ -875,21 +876,28 @@ export async function runBoundaryVerification(
     ]);
 
     const settledNotes: string[] = [];
-    let minedCount = 0;
+    let acceptedCount = 0;
+    let resolvedCount = 0;
     let approvedCount = 0;
 
     for (const [idx, r] of [res1, res2].entries()) {
       const label = `Concurrent Tx #${idx + 1}`;
       if (r.status === "fulfilled") {
+        acceptedCount++;
         const receipt = await waitForRawReceipt(opts.client, r.value, 25_000);
         if (receipt) {
-          minedCount++;
+          resolvedCount++;
           const attr = await attributeTransactionFee(
             opts.client,
             r.value,
             sponsorRegistry,
           );
-          if (attr.classification === "SPONSORED_SUCCESS") approvedCount++;
+          if (
+            attr.classification === "SPONSORED_SUCCESS" ||
+            attr.classification === "SPONSORED_APP_REVERT"
+          ) {
+            approvedCount++;
+          }
           settledNotes.push(
             `${label} mined: ${r.value} (block=#${attr.blockNumber}, txIndex=${attr.transactionIndex}, classification=${attr.classification})`,
           );
@@ -907,10 +915,10 @@ export async function runBoundaryVerification(
       id: "C_BONUS_CONCURRENT_MICRO_POOL",
       title:
         "Bonus C: Two concurrent sponsored requests competing for 1 micro-pool slot",
-      passed: minedCount > 0 && approvedCount === 1,
+      passed: acceptedCount === 2 && resolvedCount === 2 && approvedCount === 1,
       preflightVerdict: "ALLOW",
       notes: [
-        `Mined count: ${minedCount}, approved count: ${approvedCount} (invariant: mined >= 1 and approved == 1; failed sends never pass).`,
+        `Accepted: ${acceptedCount}/2, resolved: ${resolvedCount}/2, sponsor-approved (success or sponsor-billed revert): ${approvedCount} (invariant: both accepted & resolved, exactly 1 approved).`,
         ...settledNotes,
       ],
     });
@@ -959,6 +967,7 @@ export async function runBoundaryVerification(
 
   const report: VerificationReport = {
     generatedAt: new Date().toISOString(),
+    producedByCommit: process.env.PROOF_COMMIT || undefined,
     mode: dryRun ? "DRY_RUN" : "LIVE",
     network: PHAROS_ATLANTIC.name,
     chainId: PHAROS_ATLANTIC.chainId.toString(),

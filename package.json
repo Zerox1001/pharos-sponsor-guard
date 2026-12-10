@@ -39,6 +39,7 @@
     "monitor": "tsx src/cli.ts monitor",
     "budget": "tsx src/cli.ts budget",
     "secret-scan": "tsx src/cli.ts secret-scan",
+    "demo": "tsx examples/demo-offline.ts",
     "verify": "tsx src/cli.ts verify"
   },
   "keywords": [

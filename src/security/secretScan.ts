@@ -146,10 +146,17 @@ export async function scanWorkspaceForSecrets(
           }
         }
         if (suspiciousCount > 0) {
-          warnings.push({
+          const isCodeDir =
+            relPath.startsWith("src/") || relPath.startsWith("examples/");
+          const entry: SecretFinding = {
             file: relPath,
-            reason: `Contains ${suspiciousCount} standalone 32-byte hex literal(s) outside txHash/explorer context — verify none is a private key`,
-          });
+            reason: `Contains ${suspiciousCount} unexplained 32-byte hex literal(s) outside txHash/explorer context — verify none is a private key`,
+          };
+          if (isCodeDir) {
+            findings.push(entry);
+          } else {
+            warnings.push(entry);
+          }
         }
       }
     }

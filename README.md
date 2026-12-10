@@ -1,7 +1,10 @@
 # Pharos Sponsor Guard (`pharos-sponsor-guard`)
 
-> **Track 2 Submission — Build Gasless on Pharos: Developer Challenge (Atlantic Testnet v0.19.0)**  
-> On Pharos Atlantic, two completely different `0x53` failures produce identical `status = 0x0` receipts: an **app-level revert where the sponsor still pays gas and burns quota** vs. an **execution-time sponsor decline where the sender pays gas**. `pharos-sponsor-guard` is a reusable TypeScript CLI & SDK that **prevents revert-drains before broadcast**, **accurately attributes who paid gas after inclusion** (using `debug_traceTransaction`, `QuotaReserved` logs, and balance/vault deltas — never guessing when historical state is pruned), and **monitors `SponsorRegistry` vaults against the protocol water-level cutoff** (`20B gas × maxGasPriceOf`).
+> **Track 2 Submission — [Build Gasless on Pharos: Developer Challenge (Step 2 Guide)](https://gist.github.com/code-tsao/92d422995552b995c03150009f3c9249) — Atlantic Testnet `v0.19.0`**
+>
+> **What it does:** A reusable TypeScript CLI & SDK for Pharos native sponsored transactions (`0x53`) that (1) blocks revert-drains and policy/vault failures *before* broadcast (`runPreflightGuard`, `guardedSend`), (2) reconciles who actually paid gas *after* inclusion (`attributeTransactionFee`), and (3) monitors `SponsorRegistry` vaults against the protocol water-level floor (`20B gas × maxGasPriceOf`).
+>
+> **Why it's different:** On Pharos Atlantic, two completely different `0x53` failures produce identical `status = 0x0` receipts — an **app-level revert where the sponsor still pays gas and burns quota** vs. an **execution-time sponsor decline where the sender pays gas**. Unlike generic preflight scripts, `pharos-sponsor-guard` decodes custom target revert errors (`ZeroInput()`), checks the `SponsorRegistry` water-level cutoff before broadcast, and separates sponsor-billed reverts from sender-paid declines using `debug_traceTransaction`, `QuotaReserved` logs, and balance/vault deltas (returning `SPONSORED_UNRESOLVED` rather than guessing when history is pruned).
 
 ![Pharos Sponsor Guard Terminal Demo](docs/demo.svg)
 
@@ -22,16 +25,22 @@ Pharos native sponsored transactions (`TX_TYPE = 0x53`) introduce subtle fee and
 
 ## Live Verified On-Chain Proof (Atlantic Testnet `688689`)
 
-All 6 boundary and attribution cases were executed live against `ChallengeSponsor` + `ReferenceApp` (`Blocks #34270994 -> #34271106`) with **6/6 PASS** and wei-for-wei vault settlement reconciliation. See [SUBMISSION_PROOF.md](SUBMISSION_PROOF.md) and [reports/verification-report.md](reports/verification-report.md).
+All 6 boundary and attribution cases were executed live against `ChallengeSponsor` + `ReferenceApp` (`Blocks #34314822 -> #34314911`, Release `v1.1.0`) with **6/6 PASS** and wei-for-wei vault settlement reconciliation. See [SUBMISSION_PROOF.md](SUBMISSION_PROOF.md) and [reports/verification-report.md](reports/verification-report.md).
 
 | Case | Preflight | Classification | Fee Bearer | Explorer Link |
 | :--- | :---: | :--- | :--- | :--- |
-| **A1_IDENTITY_SPOOF** (C spoofing A) | `BLOCK` | `SPONSOR_DECLINED_SENDER_PAID` | `SENDER_ORDINARY_BALANCE` | [`0x11b55b62b7...`](https://atlantic.pharosscan.xyz/tx/0x11b55b62b708193a5c1aeeeec96858cbed2a82ad84233cabec1f780762f2e448) |
-| **A2_CALL_ISOLATION** (A `value=1` tamper) | `BLOCK` | `SPONSOR_DECLINED_SENDER_PAID` | `SENDER_ORDINARY_BALANCE` | [`0xa42752a567...`](https://atlantic.pharosscan.xyz/tx/0xa42752a56720c5d45b56ff322d9f7fcd459d12b332fbd78ac5fe0432e1477448) |
-| **B1_SPONSORED_SUCCESS** (A `run(1)`) | `ALLOW` | `SPONSORED_SUCCESS` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0x197418cf06...`](https://atlantic.pharosscan.xyz/tx/0x197418cf06d532e3b7680a382ebc0e3231b694ee8d555297ae46f3865787f1e6) |
-| **B2_APP_REVERT_ATTRIBUTION** (A `run(0)`) | `BLOCK` | `SPONSORED_APP_REVERT` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0x5a9d12f161...`](https://atlantic.pharosscan.xyz/tx/0x5a9d12f161f34a9e47eccc00c45d4d294470b8b5bc839be089e1df05cd17b86c) |
-| **B3_SELF_PAID_DIRECT_WILLPAY** (A EIP-1559) | `ALLOW` | `SELF_PAID_DIRECT` | `SENDER_ORDINARY_BALANCE` | [`0xe693a1dc16...`](https://atlantic.pharosscan.xyz/tx/0xe693a1dc1613af32e120c0066b98bdbf3fdda3821339ef0aaff89909f089f58e) |
-| **B4_ACCOUNT_B_CONTROL** (B `run(1)`) | `ALLOW` | `SPONSORED_SUCCESS` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0x012fe15214...`](https://atlantic.pharosscan.xyz/tx/0x012fe152144fec5d5ccc6c6e675a404f0cc83a726685b0cf6d1892b500f080db) |
+| **A1_IDENTITY_SPOOF** (C spoofing A) | `BLOCK` | `SPONSOR_DECLINED_SENDER_PAID` | `SENDER_ORDINARY_BALANCE` | [`0x71fc5de1ac...`](https://atlantic.pharosscan.xyz/tx/0x71fc5de1ac610fc700ea4f085bab41076909dd8936770a7187c0a8d05ce47919) |
+| **A2_CALL_ISOLATION** (A `value=1` tamper) | `BLOCK` | `SPONSOR_DECLINED_SENDER_PAID` | `SENDER_ORDINARY_BALANCE` | [`0x78fc0fd467...`](https://atlantic.pharosscan.xyz/tx/0x78fc0fd467412d09ca2794474826fc5d382a330bca68ea3ad84a776439d8374c) |
+| **B1_SPONSORED_SUCCESS** (A `run(1)`) | `ALLOW` | `SPONSORED_SUCCESS` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0x4300d6c996...`](https://atlantic.pharosscan.xyz/tx/0x4300d6c9968138a6b447e023289ba727131fcc9f62b24cc17b0096bcd4419755) |
+| **B2_APP_REVERT_ATTRIBUTION** (A `run(0)`) | `BLOCK` | `SPONSORED_APP_REVERT` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0xbd4cdb734e...`](https://atlantic.pharosscan.xyz/tx/0xbd4cdb734eb1fbadbdd3bd8d733e462224ca86ffb60b70482f3915103a18f1fc) |
+| **B3_SELF_PAID_DIRECT_WILLPAY** (A EIP-1559) | `ALLOW` | `SELF_PAID_DIRECT` | `SENDER_ORDINARY_BALANCE` | [`0xf7f9427633...`](https://atlantic.pharosscan.xyz/tx/0xf7f94276331cd6d358a2a5c2a221017ff8efb151c1f5b46248f17f982aa9fd04) |
+| **B4_ACCOUNT_B_CONTROL** (B `run(1)`) | `ALLOW` | `SPONSORED_SUCCESS` | `SPONSOR_VAULT` (`0 PROS` sender delta) | [`0x47e53cba8c...`](https://atlantic.pharosscan.xyz/tx/0x47e53cba8cc22b1080db5e799b954118589a2fccf4a65af806084b6739b44987) |
+
+**Who paid in each case (plain language):**
+- **A1 (C spoofing A) & A2 (A `value = 1 wei` tamper):** `ChallengeSponsor` declined both; **Account C** and **Account A** paid their own gas from ordinary `PROS` balances, and Account A's sponsor quota stayed untouched.
+- **B1 (A `run(1)`) & B4 (B `run(1)` Control):** `ChallengeSponsor` approved both; the **sponsor vault** paid gas and deducted quota, while **Accounts A and B paid `0 PROS`**.
+- **B2 (A `run(0)` app revert):** `ChallengeSponsor` approved `willPay` before `ReferenceApp.run(0)` reverted with `ZeroInput()`; the **sponsor vault still paid gas and deducted A's quota** while **Account A paid `0 PROS`** (the exact revert-drain our preflight guard blocks).
+- **B3 (A direct EIP-1559 call):** Standard non-sponsored transaction; **Account A** paid gas directly from ordinary balance.
 
 ---
 
@@ -57,9 +66,10 @@ All 6 boundary and attribution cases were executed live against `ChallengeSponso
 ## Quick Start
 
 ```bash
-npm install
-npm test          # Runs 0x53 codec tests against official Pharos spec vector
+npm ci
+npm test          # Runs 24 unit tests (including official Pharos 0x53 spec vector)
 npm run build     # Compiles TypeScript SDK & CLI to dist/
+npm run demo      # Offline no-keys demo (clearly labeled mocked data)
 ```
 
 Copy `.env.example` to `.env` and fill in your RPC endpoint (dedicated ZAN or Alchemy RPC recommended over the rate-limited public RPC), target app calldata, and assigned A/B/C testnet private keys (**never commit `.env`**):

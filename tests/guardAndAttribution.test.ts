@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -10,7 +10,9 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
+import { guardSponsoredRequest } from "../examples/guard-relayer.js";
 import { attributeTransactionFee } from "../src/diagnostics/feeAttribution.js";
+import { guardedSend } from "../src/guard/guardedSend.js";
 import { extractRevertReason, runPreflightGuard } from "../src/guard/preflight.js";
 import { snapshotSponsorPools } from "../src/monitor/poolMonitor.js";
 import { CHALLENGE_SPONSOR_ABI, REFERENCE_APP_ABI } from "../src/protocol/abis.js";
@@ -558,9 +560,156 @@ describe("Workspace Secret Scanner", () => {
       const leaked = await scanWorkspaceForSecrets(dir);
       expect(leaked.passed).toBe(false);
       expect(leaked.findings[0]?.file).toBe("leaked.md");
+
+      // Unexplained 32-byte hex inside src/ or examples/ MUST fail (not just warn)
+      await rm(join(dir, "leaked.md"));
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "bad.ts"),
+        `const mystery = "0x${"ef".repeat(32)}";\n`,
+      );
+      const codeLeak = await scanWorkspaceForSecrets(dir);
+      expect(codeLeak.passed).toBe(false);
+      expect(codeLeak.findings.some((f) => f.file === "src/bad.ts")).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Relayer Guard & guardedSend", () => {
+  it("guardSponsoredRequest rejects when vault_eligibility is WARN (not PASS)", async () => {
+    const baseClient = createMockClient();
+    const flakyClient = {
+      ...baseClient,
+      readContract: vi.fn(async (args: { functionName: string }) => {
+        if (args.functionName === "paused") throw new Error("RPC timeout");
+        return (baseClient.readContract as ReturnType<typeof vi.fn>)(args);
+      }),
+    } as unknown as PublicClient;
+
+    const res = await guardSponsoredRequest({
+      client: flakyClient,
+      sender: SENDER,
+      to: TARGET,
+      data: REFERENCE_APP_CALLDATA.runSuccess,
+    });
+    expect(res.approved).toBe(false);
+    expect(res.reasons?.some((r) => r.startsWith("vault_eligibility:"))).toBe(true);
+  });
+
+  it("guardedSend refuses to broadcast when preflight blocks and broadcasts when ALLOW", async () => {
+    const key = ("0x" + "11".repeat(32)) as Hex;
+    const sendSpy = vi.fn(async () => ("0x" + "aa".repeat(32)) as Hex);
+
+    const blockingClient = {
+      ...createMockClient({ bodyRevert: true }),
+      request: sendSpy,
+    } as unknown as PublicClient;
+
+    const blocked = await guardedSend({
+      client: blockingClient,
+      tx: makeBaseTx({ data: REFERENCE_APP_CALLDATA.runRevert }),
+      senderPrivateKey: key,
+    });
+    expect(blocked.broadcasted).toBe(false);
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    const allowingClient = {
+      ...createMockClient(),
+      request: sendSpy,
+    } as unknown as PublicClient;
+
+    const sent = await guardedSend({
+      client: allowingClient,
+      tx: makeBaseTx(),
+      senderPrivateKey: key,
+      waitForReceipt: false,
+    });
+    expect(sent.broadcasted).toBe(true);
+    expect(sent.txHash).toBe("0x" + "aa".repeat(32));
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Bonus C Concurrency Race Invariant", () => {
+  it("counts sponsor-billed revert as an approval and fails when 2 approvals occur or a send fails", async () => {
+    const baseClient = createMockClient();
+    const tx1Hash = ("0x" + "c1".repeat(32)) as Hex;
+    const tx2Hash = ("0x" + "c2".repeat(32)) as Hex;
+    const microSponsor: Address = "0x3333333333333333333333333333333333333333";
+    let sendCount = 0;
+
+    // Case 1: Both accepted & resolved, Tx1 = SPONSORED_SUCCESS, Tx2 = SPONSORED_APP_REVERT => 2 approvals => FAIL
+    const mockTwoApprovals = {
+      ...baseClient,
+      readContract: vi.fn(async (args: { functionName: string; blockNumber?: bigint }) => {
+        if (args.functionName === "remainingBudgetWei") return 20_000_000_000_000_000n;
+        if (args.functionName === "lockedBalanceOf" && args.blockNumber === 0x20ac500n) {
+          return 410n * 10n ** 18n - 68_500_000_000_000n;
+        }
+        return (baseClient.readContract as ReturnType<typeof vi.fn>)(args);
+      }),
+      request: vi.fn(async ({ method, params }: { method: string; params: unknown[] }) => {
+        if (method === "eth_sendRawTransaction") {
+          sendCount++;
+          return sendCount % 2 === 1 ? tx1Hash : tx2Hash;
+        }
+        const hash = params[0] as Hex;
+        const isTx2 = hash === tx2Hash;
+        if (method === "eth_getTransactionByHash") {
+          return {
+            hash,
+            type: "0x53",
+            from: SENDER,
+            to: TARGET,
+            nonce: "0x5",
+            value: "0x0",
+            gas: "0x249f0",
+            input: REFERENCE_APP_CALLDATA.runSuccess,
+            blockNumber: "0x20ac500",
+            blockHash: "0x" + "11".repeat(32),
+            transactionIndex: isTx2 ? "0x1" : "0x0",
+            payer: microSponsor,
+          };
+        }
+        if (method === "eth_getTransactionReceipt") {
+          return {
+            transactionHash: hash,
+            type: "0x53",
+            status: isTx2 ? "0x0" : "0x1",
+            from: SENDER,
+            to: TARGET,
+            blockNumber: "0x20ac500",
+            blockHash: "0x" + "11".repeat(32),
+            transactionIndex: isTx2 ? "0x1" : "0x0",
+            gasUsed: "0x85da",
+            cumulativeGasUsed: "0x85da",
+            effectiveGasPrice: "0x3b9aca00",
+            logs: [],
+          };
+        }
+        throw new Error(`Unexpected RPC: ${method}`);
+      }),
+      getBalance: vi.fn(async () => 20_000_000_000_000_000n),
+    } as unknown as PublicClient;
+
+    const report = await runBoundaryVerification({
+      client: mockTwoApprovals,
+      rpcUrl: "https://mock-rpc.invalid",
+      accountAPrivateKey: ("0x" + "11".repeat(32)) as Hex,
+      accountBPrivateKey: ("0x" + "22".repeat(32)) as Hex,
+      accountCPrivateKey: ("0x" + "33".repeat(32)) as Hex,
+      microPoolSponsor: microSponsor,
+      microPoolAccount1Key: ("0x" + "44".repeat(32)) as Hex,
+      microPoolAccount2Key: ("0x" + "55".repeat(32)) as Hex,
+      dryRun: false,
+    });
+
+    const bonusC = report.cases.find((c) => c.id === "C_BONUS_CONCURRENT_MICRO_POOL");
+    expect(bonusC).toBeDefined();
+    expect(bonusC?.passed).toBe(false);
+    expect(bonusC?.notes[0]).toContain("sponsor-approved (success or sponsor-billed revert): 2");
   });
 });
 

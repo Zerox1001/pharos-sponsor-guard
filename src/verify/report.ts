@@ -178,7 +178,7 @@ export function renderSubmissionProofMarkdown(
 - **Track:** Track 2 — Reusable Preflight Guard, Fee-Attribution Parser & Pool Monitor (CLI + TypeScript SDK)
 - **Mode:** \`${report.mode}\`
 - **Generated:** ${report.generatedAt}
-- **Network:** ${report.network} (Chain ID \`${report.chainId}\`)
+${report.producedByCommit ? `- **Produced By Commit:** \`${report.producedByCommit}\`\n` : ""}- **Network:** ${report.network} (Chain ID \`${report.chainId}\`)
 - **Block Range:** \`#${report.initialBlock}\` -> \`#${report.finalBlock}\`
 - **ChallengeSponsor:** [\`${report.challengeSponsor}\`](${explorerAddressUrl(report.challengeSponsor)})
 - **ReferenceApp:** [\`${report.targetApp}\`](${explorerAddressUrl(report.targetApp)})

@@ -3,6 +3,7 @@ export * from "./protocol/abis.js";
 export * from "./protocol/tx0x53.js";
 export * from "./protocol/paymentContext.js";
 export * from "./rpc/client.js";
+export * from "./guard/guardedSend.js";
 export * from "./guard/preflight.js";
 export * from "./diagnostics/feeAttribution.js";
 export * from "./monitor/poolMonitor.js";

@@ -7,7 +7,8 @@
  * Run (read-only):
  *   npx tsx examples/guard-relayer.ts 0x6b176265Ad5e7c71e1F5cA777AeCDF1402D8a8Bf
  */
-import { formatEther, getAddress, type Address, type Hex } from "viem";
+import { pathToFileURL } from "node:url";
+import { formatEther, getAddress, type Address, type Hex, type PublicClient } from "viem";
 import {
   ATLANTIC_CONTRACTS,
   PHAROS_ATLANTIC,
@@ -16,14 +17,15 @@ import {
   runPreflightGuard,
 } from "../src/index.js";
 
-async function guardSponsoredRequest(params: {
+export async function guardSponsoredRequest(params: {
   sender: Address;
   to: Address;
   data: Hex;
   payer?: Address;
   gasLimit?: bigint;
+  client?: PublicClient;
 }) {
-  const client = createPharosClient();
+  const client = params.client ?? createPharosClient();
   const payer = params.payer ?? ATLANTIC_CONTRACTS.challengeSponsor;
   const [nonce, block] = await Promise.all([
     client.getTransactionCount({ address: params.sender, blockTag: "latest" }),
@@ -49,9 +51,12 @@ async function guardSponsoredRequest(params: {
     },
   });
 
-  if (report.verdict === "BLOCK") {
+  const vaultCheck = report.checks.find((c) => c.id === "vault_eligibility");
+  const vaultNotPass = vaultCheck && vaultCheck.severity !== "PASS";
+
+  if (report.verdict === "BLOCK" || vaultNotPass) {
     const reasons = report.checks
-      .filter((c) => c.severity === "FAIL")
+      .filter((c) => c.severity === "FAIL" || (c.id === "vault_eligibility" && c.severity !== "PASS"))
       .map((c) => `${c.id}: ${c.summary}`);
     return { approved: false, reasons, report };
   }
@@ -94,7 +99,12 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

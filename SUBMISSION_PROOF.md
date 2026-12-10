@@ -2,9 +2,10 @@
 
 - **Track:** Track 2 — Reusable Preflight Guard, Fee-Attribution Parser & Pool Monitor (CLI + TypeScript SDK)
 - **Mode:** `LIVE`
-- **Generated:** 2026-12-09T19:13:49.986Z
+- **Generated:** 2026-12-10T11:39:35.409Z
+- **Produced By Commit:** `v1.1.0`
 - **Network:** Pharos Atlantic Testnet (Chain ID `688689`)
-- **Block Range:** `#34270994` -> `#34271106`
+- **Block Range:** `#34314822` -> `#34314911`
 - **ChallengeSponsor:** [`0xfa219F1493D5ee63cEbC266327E40F0A299D431B`](https://atlantic.pharosscan.xyz/address/0xfa219F1493D5ee63cEbC266327E40F0A299D431B)
 - **ReferenceApp:** [`0x8C8bd92385A2945b1C9Dc3e6E33b4b24E09c0983`](https://atlantic.pharosscan.xyz/address/0x8C8bd92385A2945b1C9Dc3e6E33b4b24E09c0983)
 - **SponsorRegistry:** [`0x6971878d08a820dcd2ac83a879752788ade4f6c5`](https://atlantic.pharosscan.xyz/address/0x6971878d08a820dcd2ac83a879752788ade4f6c5)
@@ -14,20 +15,20 @@
 
 | Boundary / Case | Preflight | Tx Type | Status | Sender | Actual Fee | Fee Bearer | Explorer Link |
 | :--- | :---: | :---: | :---: | :--- | ---: | :--- | :--- |
-| **A1_IDENTITY_SPOOF** | `BLOCK` | `0x53` | REVERTED | `0xEfE928df...` | `0.00002898 PROS` | `SENDER_ORDINARY_BALANCE` | [`0x11b55b62b7...`](https://atlantic.pharosscan.xyz/tx/0x11b55b62b708193a5c1aeeeec96858cbed2a82ad84233cabec1f780762f2e448) |
-| **A2_CALL_ISOLATION** | `BLOCK` | `0x53` | REVERTED | `0x6b176265...` | `0.000027399 PROS` | `SENDER_ORDINARY_BALANCE` | [`0xa42752a567...`](https://atlantic.pharosscan.xyz/tx/0xa42752a56720c5d45b56ff322d9f7fcd459d12b332fbd78ac5fe0432e1477448) |
-| **B1_SPONSORED_SUCCESS** | `ALLOW` | `0x53` | SUCCESS | `0x6b176265...` | `0.000034266 PROS` | `SPONSOR_VAULT` | [`0x197418cf06...`](https://atlantic.pharosscan.xyz/tx/0x197418cf06d532e3b7680a382ebc0e3231b694ee8d555297ae46f3865787f1e6) |
-| **B2_APP_REVERT_ATTRIBUTION** | `BLOCK` | `0x53` | REVERTED | `0x6b176265...` | `0.000034233 PROS` | `SPONSOR_VAULT` | [`0x5a9d12f161...`](https://atlantic.pharosscan.xyz/tx/0x5a9d12f161f34a9e47eccc00c45d4d294470b8b5bc839be089e1df05cd17b86c) |
-| **B3_SELF_PAID_DIRECT_WILLPAY** | `ALLOW` | `0x2` | SUCCESS | `0x6b176265...` | `0.000030319 PROS` | `SENDER_ORDINARY_BALANCE` | [`0xe693a1dc16...`](https://atlantic.pharosscan.xyz/tx/0xe693a1dc1613af32e120c0066b98bdbf3fdda3821339ef0aaff89909f089f58e) |
-| **B4_ACCOUNT_B_CONTROL** | `ALLOW` | `0x53` | SUCCESS | `0x795F5Bb6...` | `0.000034266 PROS` | `SPONSOR_VAULT` | [`0x012fe15214...`](https://atlantic.pharosscan.xyz/tx/0x012fe152144fec5d5ccc6c6e675a404f0cc83a726685b0cf6d1892b500f080db) |
+| **A1_IDENTITY_SPOOF** | `BLOCK` | `0x53` | REVERTED | `0xEfE928df...` | `0.00002898 PROS` | `SENDER_ORDINARY_BALANCE` | [`0x71fc5de1ac...`](https://atlantic.pharosscan.xyz/tx/0x71fc5de1ac610fc700ea4f085bab41076909dd8936770a7187c0a8d05ce47919) |
+| **A2_CALL_ISOLATION** | `BLOCK` | `0x53` | REVERTED | `0x6b176265...` | `0.000027399 PROS` | `SENDER_ORDINARY_BALANCE` | [`0x78fc0fd467...`](https://atlantic.pharosscan.xyz/tx/0x78fc0fd467412d09ca2794474826fc5d382a330bca68ea3ad84a776439d8374c) |
+| **B1_SPONSORED_SUCCESS** | `ALLOW` | `0x53` | SUCCESS | `0x6b176265...` | `0.000034266 PROS` | `SPONSOR_VAULT` | [`0x4300d6c996...`](https://atlantic.pharosscan.xyz/tx/0x4300d6c9968138a6b447e023289ba727131fcc9f62b24cc17b0096bcd4419755) |
+| **B2_APP_REVERT_ATTRIBUTION** | `BLOCK` | `0x53` | REVERTED | `0x6b176265...` | `0.000034233 PROS` | `SPONSOR_VAULT` | [`0xbd4cdb734e...`](https://atlantic.pharosscan.xyz/tx/0xbd4cdb734eb1fbadbdd3bd8d733e462224ca86ffb60b70482f3915103a18f1fc) |
+| **B3_SELF_PAID_DIRECT_WILLPAY** | `ALLOW` | `0x2` | SUCCESS | `0x6b176265...` | `0.000030319 PROS` | `SENDER_ORDINARY_BALANCE` | [`0xf7f9427633...`](https://atlantic.pharosscan.xyz/tx/0xf7f94276331cd6d358a2a5c2a221017ff8efb151c1f5b46248f17f982aa9fd04) |
+| **B4_ACCOUNT_B_CONTROL** | `ALLOW` | `0x53` | SUCCESS | `0x795F5Bb6...` | `0.000034266 PROS` | `SPONSOR_VAULT` | [`0x47e53cba8c...`](https://atlantic.pharosscan.xyz/tx/0x47e53cba8cc22b1080db5e799b954118589a2fccf4a65af806084b6739b44987) |
 
 ## 2. ChallengeSponsor `remainingBudgetWei` Before & After
 
 | Role | Address | Start Block | Initial Budget | End Block | Final Budget |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| Account A (Experiments) | `0x6b176265Ad5e7c71e1F5cA777AeCDF1402D8a8Bf` | `#34271002` | `0.01934 PROS` | `#34271107` | `0.01868 PROS` |
-| Account B (Control) | `0x795F5Bb699f7248D5ADb818b152543be7ECceb2b` | `#34271003` | `0.00967 PROS` | `#34271107` | `0.00934 PROS` |
-| Account C (Zero-Quota) | `0xEfE928df91bd730b25C065bcf1cC533E25CE11b2` | `#34271005` | `0 PROS` | `#34271108` | `0 PROS` |
+| Account A (Experiments) | `0x6b176265Ad5e7c71e1F5cA777AeCDF1402D8a8Bf` | `#34314826` | `0.01868 PROS` | `#34314914` | `0.01802 PROS` |
+| Account B (Control) | `0x795F5Bb699f7248D5ADb818b152543be7ECceb2b` | `#34314826` | `0.00934 PROS` | `#34314915` | `0.00901 PROS` |
+| Account C (Zero-Quota) | `0xEfE928df91bd730b25C065bcf1cC533E25CE11b2` | `#34314827` | `0 PROS` | `#34314916` | `0 PROS` |
 
 ## 3. Observed Boundary Outcomes
 
