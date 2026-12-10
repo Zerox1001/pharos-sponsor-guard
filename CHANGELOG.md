@@ -3,6 +3,19 @@
 All notable changes are documented here. This project follows the Atlantic
 testnet v0.19.0 sponsored-transaction (type 0x53) specification conventions.
 
+## [1.1.3] — 10 Dec 2026
+
+Documentation-only release (no code behavior change):
+
+- README gains a top "Judge Verification in 60 Seconds" block (key-less
+  commands, live-proof pointer) and real terminal screenshots captured from
+  live Atlantic RPC output (`docs/demo-preflight-block.png`,
+  `docs/demo-preflight-allow.png`, `docs/demo-attribution.png`,
+  `docs/demo-monitor.png`).
+- `AUDIT.md` added: independent audit summary (compliance PASS, protocol/code
+  PASS 8.8/10, Critical 0 · High 0) with auditor live-execution results and the
+  v1.1.2 remediation record.
+
 ## [1.1.2] — 10 Dec 2026
 
 Post-audit hardening release (full findings M1–M4 / L1–L14 against v1.1.1).

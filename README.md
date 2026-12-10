@@ -8,6 +8,28 @@
 
 ![Pharos Sponsor Guard Terminal Demo](docs/demo.svg)
 
+## Judge Verification in 60 Seconds (No Private Keys)
+
+```bash
+npm ci
+npm test                          # 32 unit tests, incl. the official Pharos 0x53 spec vector bit-for-bit
+npm run build
+npm run verify -- --dry-run       # seeds the public A/B/C proof addresses -> 5/5 cases passed, exit 0
+npm run secret-scan               # SECRET_SCAN PASS: 0 leaked secrets
+```
+
+**Live proof:** Account B control + two quota boundaries (identity/call isolation · revert-drain attribution), 6/6 transactions confirmed on Atlantic Testnet (`688689`) with wei-for-wei settlement reconciliation — see the [proof table below](#live-verified-on-chain-proof-atlantic-testnet-688689) and [`SUBMISSION_PROOF.md`](SUBMISSION_PROOF.md). Independent re-verification summary: [`AUDIT.md`](AUDIT.md).
+
+**Terminal evidence (real Atlantic RPC output, captured 10 Dec 2026):**
+
+![Preflight BLOCK prevents a ZeroInput() revert-drain even though willPay approves](docs/demo-preflight-block.png)
+
+![Preflight ALLOW for a valid sponsored ReferenceApp.run(1) transaction](docs/demo-preflight-allow.png)
+
+![Fee attribution: identical status=0x0 receipts, opposite fee bearers (sponsor-billed revert vs sender-paid decline)](docs/demo-attribution.png)
+
+![Sponsor pool monitor: live SponsorRegistry water-level margins](docs/demo-monitor.png)
+
 ### Who Paid Gas? (0x53 Outcomes at a Glance)
 
 | Outcome | Receipt Status | Who Paid Gas? | Classification |
