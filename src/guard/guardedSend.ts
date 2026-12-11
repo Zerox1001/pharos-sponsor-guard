@@ -126,33 +126,9 @@ export async function guardedSend(
     };
   }
 
+  let receipt: RawRpcReceipt | null;
   try {
-    const receipt = await waitForRawReceipt(client, txHash, receiptTimeoutMs);
-    if (!receipt) {
-      return {
-        broadcasted: true,
-        status: "unconfirmed",
-        preflight,
-        blockedReasons: [],
-        txHash,
-        receipt: null,
-        receiptError: `Timed out waiting for receipt after ${receiptTimeoutMs}ms`,
-      };
-    }
-    const attribution = await attributeTransactionFee(
-      client,
-      txHash,
-      sponsorRegistry,
-    );
-    return {
-      broadcasted: true,
-      status: "confirmed",
-      preflight,
-      blockedReasons: [],
-      txHash,
-      receipt,
-      attribution,
-    };
+    receipt = await waitForRawReceipt(client, txHash, receiptTimeoutMs);
   } catch (err) {
     return {
       broadcasted: true,
@@ -164,4 +140,39 @@ export async function guardedSend(
       receiptError: err instanceof Error ? err.message : String(err),
     };
   }
+  if (!receipt) {
+    return {
+      broadcasted: true,
+      status: "unconfirmed",
+      preflight,
+      blockedReasons: [],
+      txHash,
+      receipt: null,
+      receiptError: `Timed out waiting for receipt after ${receiptTimeoutMs}ms`,
+    };
+  }
+
+  // Receipt is confirmed on-chain; an attribution failure afterwards must
+  // not downgrade the result or lose the receipt (item 3).
+  let attribution: FeeAttributionResult | undefined;
+  let attributionError: string | undefined;
+  try {
+    attribution = await attributeTransactionFee(
+      client,
+      txHash,
+      sponsorRegistry,
+    );
+  } catch (err) {
+    attributionError = `Attribution failed after receipt confirmation (tx is mined; fee attribution unavailable): ${err instanceof Error ? err.message : String(err)}`;
+  }
+  return {
+    broadcasted: true,
+    status: "confirmed",
+    preflight,
+    blockedReasons: [],
+    txHash,
+    receipt,
+    attribution,
+    ...(attributionError ? { receiptError: attributionError } : {}),
+  };
 }

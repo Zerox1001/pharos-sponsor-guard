@@ -23,9 +23,11 @@ import {
 } from "../src/protocol/constants.js";
 import type { SponsoredTxUnsigned } from "../src/protocol/tx0x53.js";
 import { scanWorkspaceForSecrets } from "../src/security/secretScan.js";
+import { waitForRawReceipt } from "../src/rpc/client.js";
 import { runBoundaryVerification } from "../src/verify/runner.js";
 
 const SENDER: Address = "0x1111111111111111111111111111111111111111";
+const TX_HASH_LIKE: Hex = ("0x" + "ef".repeat(32)) as Hex;
 const PAYER: Address = ATLANTIC_CONTRACTS.challengeSponsor;
 const TARGET: Address = ATLANTIC_CONTRACTS.referenceApp;
 
@@ -815,6 +817,7 @@ describe("Relayer Guard & guardedSend", () => {
       tx: makeBaseTx(),
       senderPrivateKey: key,
       waitForReceipt: true,
+      receiptTimeoutMs: 300,
     });
 
     expect(res.broadcasted).toBe(true);
@@ -843,6 +846,56 @@ describe("Relayer Guard & guardedSend", () => {
     expect(sent.txHash).toMatch(/^0x[0-9a-f]{64}$/);
     expect(sent.receiptError).toContain("socket hang up");
     expect(sent.receiptError).toContain(sent.txHash!);
+  });
+
+  it("waitForRawReceipt keeps polling through transient RPC errors until the receipt appears", async () => {
+    const receiptObj = { transactionHash: TX_HASH_LIKE, status: "0x1" };
+    let calls = 0;
+    const flakyClient = {
+      request: vi.fn(async () => {
+        calls++;
+        if (calls <= 2) throw new Error("socket hang up");
+        return receiptObj;
+      }),
+    } as unknown as PublicClient;
+    const receipt = await waitForRawReceipt(flakyClient, TX_HASH_LIKE, 5_000, 5);
+    expect(receipt).toBe(receiptObj);
+    expect(calls).toBe(3);
+  });
+
+  it("waitForRawReceipt rethrows the transport error after timeout when no poll ever succeeded", async () => {
+    const downClient = {
+      request: vi.fn(async () => {
+        throw new Error("RPC down");
+      }),
+    } as unknown as PublicClient;
+    await expect(waitForRawReceipt(downClient, TX_HASH_LIKE, 60, 5)).rejects.toThrow("RPC down");
+  });
+
+  it("guardedSend keeps the confirmed receipt when fee attribution fails afterwards", async () => {
+    const key = ("0x" + "11".repeat(32)) as Hex;
+    const minedReceipt = { transactionHash: TX_HASH_LIKE, status: "0x1", gasUsed: "0x5208" };
+    const attributionFailClient = {
+      ...createMockClient(),
+      request: vi.fn(async ({ method }: { method: string }) => {
+        if (method === "eth_sendRawTransaction") return TX_HASH_LIKE;
+        if (method === "eth_getTransactionReceipt") return minedReceipt;
+        if (method === "eth_estimateGas") return "0x5dc0";
+        throw new Error("archive unavailable");
+      }),
+    } as unknown as PublicClient;
+    const res = await guardedSend({
+      client: attributionFailClient,
+      senderPrivateKey: key,
+      tx: makeBaseTx(),
+      waitForReceipt: true,
+      receiptTimeoutMs: 1_000,
+    });
+    expect(res.status).toBe("confirmed");
+    expect(res.broadcasted).toBe(true);
+    expect(res.receipt).toBe(minedReceipt);
+    expect(res.attribution).toBeUndefined();
+    expect(res.receiptError).toContain("Attribution failed");
   });
 });
 

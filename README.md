@@ -14,7 +14,7 @@ Requires Node.js 22.12+ (22.x), 24.x or 26+.
 
 ```bash
 npm ci
-npm test                          # 33 unit tests, incl. the official Pharos 0x53 spec vector bit-for-bit
+npm test                          # 36 unit tests, incl. the official Pharos 0x53 spec vector bit-for-bit
 npm run build
 npm run verify -- --dry-run --out-md reports/dry-run-report.md --out-json reports/dry-run-report.json --out-proof reports/dry-run-proof.md  # seeds public A/B/C addresses -> 5/5, exit 0; never overwrites SUBMISSION_PROOF.md (dry-run defaults are separate too)
 npm run secret-scan               # SECRET_SCAN PASS: 0 leaked secrets

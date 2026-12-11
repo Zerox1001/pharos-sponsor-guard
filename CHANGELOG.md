@@ -3,6 +3,28 @@
 All notable changes are documented here. This project follows the Atlantic
 testnet v0.19.0 sponsored-transaction (type 0x53) specification conventions.
 
+## [1.1.6] — 11 Dec 2026
+
+Reviewer-list close-out (items 2–4 implemented with tests; item 1 prepared):
+
+- **`waitForRawReceipt` no longer ends the wait on the first RPC error:** it
+  keeps polling through transient failures until the timeout, returning a
+  mined receipt when one appears; only a wait with zero successful responses
+  rethrows the transport error.
+- **`guardedSend` attribution is isolated:** if fee attribution fails after
+  the receipt is confirmed, the result stays `confirmed` with the receipt
+  preserved and the attribution error reported separately, instead of
+  downgrading a mined tx to unconfirmed.
+- `.gitignore` now covers `reports/dry-run-*`.
+- `examples/identity-spoof-b.ts` (new, opt-in): strengthens the identity
+  boundary — Account B (which has quota) sends with Account A's address in
+  `payerData`; quota keys to the recovered sender (B), not the claim. Gated
+  behind `CONFIRM_SPEND_B_QUOTA=1` + the known B address check because it
+  spends B quota; key-less preflight prediction verified ALLOW live.
+  Not part of the submitted proof unless run and attached separately.
+- Tests: +3 (receipt polling through errors, timeout rethrow, attribution
+  failure keeps confirmed receipt). 36/36 pass.
+
 ## [1.1.5] — 11 Dec 2026
 
 - `engines.node` corrected to `^22.12.0 || ^24.0.0 || >=26.0.0` to match the

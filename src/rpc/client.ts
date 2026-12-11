@@ -123,10 +123,24 @@ export async function waitForRawReceipt(
   pollIntervalMs = 1_500,
 ): Promise<RawRpcReceipt | null> {
   const deadline = Date.now() + timeoutMs;
+  let lastError: unknown = null;
+  let sawResponse = false;
   while (Date.now() < deadline) {
-    const receipt = await getRawTransactionReceipt(client, txHash);
-    if (receipt) return receipt;
-    await new Promise((r) => setTimeout(r, pollIntervalMs));
+    try {
+      const receipt = await getRawTransactionReceipt(client, txHash);
+      sawResponse = true;
+      if (receipt) return receipt;
+    } catch (err) {
+      // Transient RPC errors (timeouts, socket resets, rate limits) must not
+      // abort the wait early — a mined tx would otherwise look unconfirmed.
+      lastError = err;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((r) => setTimeout(r, Math.min(pollIntervalMs, remaining)));
   }
+  // Never got a single successful response: surface the transport error
+  // instead of falsely reporting "pending, no receipt yet".
+  if (!sawResponse && lastError) throw lastError;
   return null;
 }

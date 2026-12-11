@@ -1,6 +1,6 @@
 {
   "name": "pharos-sponsor-guard",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "Preflight guard, receipt fee-attribution parser, sponsor pool monitor, and on-chain boundary verifier for Pharos native sponsored transactions (0x53).",
   "type": "module",
   "main": "dist/index.js",
