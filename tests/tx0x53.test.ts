@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { concatHex, fromRlp, toRlp } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { Hex } from "viem";
 import {
@@ -265,5 +266,118 @@ describe("PaymentContext & ISponsor.willPay Return Validation", () => {
     const empty = decodeWillPayReturn("0x");
     expect(empty.canonical).toBe(false);
     expect(empty.willing).toBe(false);
+  });
+});
+
+// ── Malformed-input rejection (v1.1.8) ──────────────────────────────────────
+// decodeSponsoredTx must reject malformed envelopes explicitly — never
+// normalize or partially accept them. Crafting helper mutates one field of
+// the official vector's RLP field list and re-encodes with viem `toRlp`.
+function withField(index: number, value: unknown): Hex {
+  const fields = fromRlp(
+    `0x${OFFICIAL_VECTOR.signedTransaction.slice(4)}`,
+    "hex",
+  ) as unknown[];
+  fields[index] = value;
+  return concatHex(["0x53", toRlp(fields as never)]);
+}
+const RAW = OFFICIAL_VECTOR.signedTransaction;
+
+describe("0x53 malformed-input rejection", () => {
+  it("rejects a wrong EIP-2718 type prefix", () => {
+    expect(() => decodeSponsoredTx(("0x02" + RAW.slice(4)) as Hex)).toThrow(/0x53/);
+  });
+
+  it("rejects a truncated payload", () => {
+    expect(() => decodeSponsoredTx(RAW.slice(0, 100) as Hex)).toThrow();
+  });
+
+  it("rejects trailing bytes after the RLP payload", () => {
+    expect(() => decodeSponsoredTx(concatHex([RAW, "0xff"]))).toThrow(/trailing/);
+  });
+
+  it("rejects 13-field payloads", () => {
+    const fields = fromRlp(`0x${RAW.slice(4)}`, "hex") as unknown[];
+    expect(() =>
+      decodeSponsoredTx(concatHex(["0x53", toRlp(fields.slice(0, 13) as never)])),
+    ).toThrow(/exactly 14/);
+  });
+
+  it("rejects 15-field payloads", () => {
+    const fields = fromRlp(`0x${RAW.slice(4)}`, "hex") as unknown[];
+    expect(() =>
+      decodeSponsoredTx(concatHex(["0x53", toRlp([...fields, "0x01"] as never)])),
+    ).toThrow(/exactly 14/);
+  });
+
+  it("rejects non-canonical integer encodings (leading zero byte)", () => {
+    expect(() => decodeSponsoredTx(withField(1, "0x00ff"))).toThrow(/Non-canonical/);
+  });
+
+  it("rejects invalid hex characters", () => {
+    expect(() => decodeSponsoredTx("0x53zz" as Hex)).toThrow();
+  });
+
+  it("rejects odd-length hex input", () => {
+    expect(() => decodeSponsoredTx((RAW + "0") as Hex)).toThrow();
+  });
+
+  it("rejects a scalar where the access list must be", () => {
+    expect(() => decodeSponsoredTx(withField(8, "0x1234"))).toThrow(/accessList/);
+  });
+
+  it("rejects one-field access-list entries", () => {
+    expect(() =>
+      decodeSponsoredTx(
+        withField(8, [["0x1111111111111111111111111111111111111111"]]),
+      ),
+    ).toThrow(/accessList tuple/);
+  });
+
+  it("rejects three-field access-list entries", () => {
+    expect(() =>
+      decodeSponsoredTx(
+        withField(8, [
+          ["0x1111111111111111111111111111111111111111", ["0x" + "00".repeat(32)], "0x01"],
+        ]),
+      ),
+    ).toThrow(/accessList tuple/);
+  });
+
+  it("rejects access-list storage keys that are not 32 bytes", () => {
+    expect(() =>
+      decodeSponsoredTx(
+        withField(8, [
+          ["0x1111111111111111111111111111111111111111", ["0x" + "00".repeat(31)]],
+        ]),
+      ),
+    ).toThrow(/32 bytes/);
+  });
+
+  it("rejects a 19-byte payer address", () => {
+    expect(() => decodeSponsoredTx(withField(9, "0x" + "22".repeat(19)))).toThrow(/payer must be 20 bytes/);
+  });
+
+  it("rejects a 19-byte `to` address", () => {
+    expect(() => decodeSponsoredTx(withField(5, "0x" + "33".repeat(19)))).toThrow(/to must be empty or 20 bytes/);
+  });
+
+  it("rejects y_parity other than 0 or 1", () => {
+    expect(() => decodeSponsoredTx(withField(11, "0x02"))).toThrow(/y_parity/);
+  });
+
+  it("decodes r=0 structurally but rejects it at sender recovery", async () => {
+    const decoded = decodeSponsoredTx(withField(12, "0x"));
+    expect(decoded.r).toBe(0n);
+    await expect(
+      recoverSender({ ...decoded, r: 0n }),
+    ).rejects.toThrow();
+  });
+
+  it("rejects a high-s signature at sender recovery", async () => {
+    const decoded = decodeSponsoredTx(
+      withField(13, ("0x" + "ff".repeat(32)) as Hex),
+    );
+    await expect(recoverSender(decoded)).rejects.toThrow(/low-s|Invalid sender/);
   });
 });

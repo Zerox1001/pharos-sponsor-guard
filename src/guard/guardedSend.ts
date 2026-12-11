@@ -30,9 +30,18 @@ export interface GuardedSendOptions {
   receiptTimeoutMs?: number;
 }
 
+export type BroadcastAcceptanceState = "ACCEPTED" | "REJECTED" | "UNKNOWN";
+
 export interface GuardedSendResult {
   broadcasted: boolean;
   status: "blocked" | "broadcasted" | "confirmed" | "unconfirmed";
+  /**
+   * Node-acceptance state, distinct from receipt confirmation:
+   * - ACCEPTED: node returned a hash (or "already known" for our locally computed hash)
+   * - REJECTED: never broadcast (preflight BLOCK / vault not PASS / vault unknown)
+   * - UNKNOWN: send call errored after signing; the node may have accepted the tx
+   */
+  broadcastState: BroadcastAcceptanceState;
   preflight: PreflightReport;
   blockedReasons: string[];
   txHash?: Hex;
@@ -71,7 +80,11 @@ export async function guardedSend(
   });
 
   const vaultCheck = preflight.checks.find((c) => c.id === "vault_eligibility");
-  const vaultNotPass = Boolean(vaultCheck && vaultCheck.severity !== "PASS");
+  // Default-deny also when vault eligibility is *unknown* (check missing):
+  // covered by vaultNotPass since undefined severity !== "PASS" is handled
+  // explicitly below rather than relying on that comparison alone.
+  const vaultUnknown = !vaultCheck;
+  const vaultNotPass = vaultUnknown || vaultCheck.severity !== "PASS";
   const verdictBlocked =
     preflight.verdict === "BLOCK" ||
     (!allowWarn && preflight.verdict !== "ALLOW");
@@ -85,8 +98,14 @@ export async function guardedSend(
           (c.id === "vault_eligibility" && c.severity !== "PASS"),
       )
       .map((c) => `${c.id}: ${c.summary}`);
+    if (vaultUnknown) {
+      blockedReasons.push(
+        "vault_eligibility: check missing (unknown) — default-deny, not broadcasting",
+      );
+    }
     return {
       broadcasted: false,
+      broadcastState: "REJECTED",
       status: "blocked",
       preflight,
       blockedReasons,
@@ -101,24 +120,34 @@ export async function guardedSend(
   try {
     txHash = await sendRawSponsoredTx(client, raw);
   } catch (err) {
-    // The node may have accepted the tx before the connection failed, so the
-    // locally computed hash (deterministic for a typed tx) is preserved.
-    // broadcasted=false because acceptance is unconfirmed — callers must
-    // check this hash on-chain before any rebroadcast with the same nonce.
-    return {
-      broadcasted: false,
-      status: "unconfirmed",
-      preflight,
-      blockedReasons: [],
-      txHash: localTxHash,
-      receipt: null,
-      receiptError: `sendRawTransaction failed after signing; tx may already be accepted by the node — check txHash ${localTxHash} on-chain before rebroadcasting with the same nonce: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/already known/i.test(msg)) {
+      // Node already has this exact tx (e.g. a prior attempt whose response
+      // was lost). The deterministic local hash is the known hash; proceed
+      // to receipt polling instead of treating it as a fresh failure.
+      txHash = localTxHash;
+    } else {
+      // The node may have accepted the tx before the connection failed, so
+      // the locally computed hash (deterministic for a typed tx) is preserved.
+      // broadcastState=UNKNOWN because acceptance is unconfirmed — callers
+      // must check this hash on-chain before any rebroadcast same nonce.
+      return {
+        broadcasted: false,
+        broadcastState: "UNKNOWN",
+        status: "unconfirmed",
+        preflight,
+        blockedReasons: [],
+        txHash: localTxHash,
+        receipt: null,
+        receiptError: `sendRawTransaction failed after signing; tx may already be accepted by the node — check txHash ${localTxHash} on-chain before rebroadcasting with the same nonce: ${msg}`,
+      };
+    }
   }
 
   if (!shouldWait) {
     return {
       broadcasted: true,
+      broadcastState: "ACCEPTED",
       status: "broadcasted",
       preflight,
       blockedReasons: [],
@@ -132,6 +161,7 @@ export async function guardedSend(
   } catch (err) {
     return {
       broadcasted: true,
+      broadcastState: "ACCEPTED",
       status: "unconfirmed",
       preflight,
       blockedReasons: [],
@@ -143,6 +173,7 @@ export async function guardedSend(
   if (!receipt) {
     return {
       broadcasted: true,
+      broadcastState: "ACCEPTED",
       status: "unconfirmed",
       preflight,
       blockedReasons: [],
@@ -167,6 +198,7 @@ export async function guardedSend(
   }
   return {
     broadcasted: true,
+    broadcastState: "ACCEPTED",
     status: "confirmed",
     preflight,
     blockedReasons: [],

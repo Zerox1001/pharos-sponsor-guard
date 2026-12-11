@@ -1,0 +1,71 @@
+# Fee Attribution
+
+`attributeTransactionFee` answers one question: **who paid this tx's gas,
+and was sponsor quota consumed?** It never answers from receipt `status`
+alone — on Atlantic, `status=0x0` covers both sponsor-billed reverts and
+sender-paid declines.
+
+## Classifications
+
+| Classification | Meaning | Fee bearer |
+|---------------|---------|------------|
+| `SPONSORED_SUCCESS` | 0x53 tx, status 0x1 (approval is implied by success) | Sponsor vault |
+| `SPONSORED_APP_REVERT` | 0x53 tx, status 0x0, `willPay` approved, target reverted | Sponsor vault (quota burned) |
+| `SPONSOR_DECLINED_SENDER_PAID` | 0x53 tx, status 0x0, `willPay` declined at execution | Sender ordinary balance |
+| `SELF_PAID_DIRECT` | Non-0x53 tx (any status) | Sender |
+| `PENDING_NOT_INCLUDED` | Known to node, no receipt yet | Unknown (none charged yet) |
+| `REJECTED_NOT_INCLUDED` | Unknown to node (admission/validation rejection) | None (0 charged) |
+| `SPONSORED_UNRESOLVED` | 0x53 reverted, evidence missing or contradictory | Unresolved — we refuse to guess |
+
+## Evidence priority (transaction-level first, aggregates last)
+
+1. **`debug_traceTransaction` `sponsorWillPay` frame** (exact execution-time
+   frame for the payer; canonical-bool output check). Only when the RPC
+   exposes tracing.
+2. **`QuotaReserved` log** from the payer for this sender — persists even
+   when the target body reverts; decisive when present. Decoded through the
+   active `SponsorAdapter`.
+3. **Quota delta** (`remainingBudgetWei` before/after, supplied snapshot or
+   adapter archive reads when an adapter is explicitly provided).
+4. **Sender ordinary-balance delta** (snapshot, else block N−1/N): exactly
+   `−fee` ⇒ sender paid; exactly `0` (with vault movement) ⇒ sponsor paid.
+5. **Vault unchanged** with unknown sender delta ⇒ declined. This is the
+   weakest rung and is *never* used when other evidence exists.
+
+Contradictions degrade to `SPONSORED_UNRESOLVED` with an explanatory note —
+e.g. quota decreased *and* sender paid the full fee in the same snapshot
+window (a concurrent tx is likely being spanned), or sender paid zero while
+the vault is unchanged. No classification is ever produced from the
+block-level vault delta alone when unrelated transactions could explain it:
+same-block tests cover two-sponsored-txs, two-declines, and mixed blocks.
+
+## SponsorAdapter
+
+Payer-specific evidence lives behind `SponsorAdapter`
+(`supportsPayer`, `decodeSponsorEvents`, `identifyApproval`,
+`identifyFeePayer`, optional `getQuotaSnapshot`). The default
+`ChallengeSponsorAdapter` implements the table above for
+ChallengeSponsor-shaped payers (any `QuotaReserved`-emitting payer decodes
+identically). Custom sponsors supply their own adapter as the optional fifth
+argument — existing call sites are unchanged:
+
+```ts
+await attributeTransactionFee(client, txHash, registry, snapshot, { adapter });
+```
+
+Without an explicitly supplied adapter, archive quota reads are *not*
+attempted (backward compatibility with the v1.1.0 proof paths); with one,
+`getQuotaSnapshot` fills missing quota fields at blocks N−1/N.
+
+## Known limitations
+
+- Public RPCs prune archive state and often disable tracing; standalone
+  attribution of old hashes may legitimately end at `SPONSORED_UNRESOLVED`.
+  Passing a pre/post snapshot (as the verification runner does) restores
+  decidability without archive access.
+- Block-level deltas aggregate *all* of a sender's / payer's same-block
+  activity. The priority order above (trace > log > quota > deltas) plus
+  contradiction detection is the mitigation; snapshots taken tightly around
+  a single broadcast are the most reliable inputs.
+- `feeBearer` for unresolved cases is reported as `UNRESOLVED` with the
+  decision source, never coerced to a guess.

@@ -1,6 +1,6 @@
 {
   "name": "pharos-sponsor-guard",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "Preflight guard, receipt fee-attribution parser, sponsor pool monitor, and on-chain boundary verifier for Pharos native sponsored transactions (0x53).",
   "type": "module",
   "main": "dist/index.js",
@@ -40,7 +40,9 @@
     "budget": "tsx src/cli.ts budget",
     "secret-scan": "tsx src/cli.ts secret-scan",
     "demo": "tsx examples/demo-offline.ts",
-    "verify": "tsx src/cli.ts verify"
+    "verify": "tsx src/cli.ts verify",
+    "judge-demo": "tsx examples/judge-demo.ts",
+    "coverage": "vitest run --coverage"
   },
   "keywords": [
     "pharos",
@@ -60,6 +62,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.13.4",
+    "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3",
     "vitest": "^5.1.2"

@@ -11,7 +11,13 @@ import {
   type PublicClient,
 } from "viem";
 import { guardSponsoredRequest } from "../examples/guard-relayer.js";
-import { attributeTransactionFee } from "../src/diagnostics/feeAttribution.js";
+import { runJudgeDemo } from "../examples/judge-demo.js";
+import { assertLiveConfirmation } from "../src/cli.js";
+import {
+  ChallengeSponsorAdapter,
+  attributeTransactionFee,
+  type SponsorAdapter,
+} from "../src/diagnostics/feeAttribution.js";
 import { guardedSend } from "../src/guard/guardedSend.js";
 import { extractRevertReason, runPreflightGuard } from "../src/guard/preflight.js";
 import { snapshotSponsorPools } from "../src/monitor/poolMonitor.js";
@@ -23,7 +29,11 @@ import {
 } from "../src/protocol/constants.js";
 import type { SponsoredTxUnsigned } from "../src/protocol/tx0x53.js";
 import { scanWorkspaceForSecrets } from "../src/security/secretScan.js";
-import { waitForRawReceipt } from "../src/rpc/client.js";
+import {
+  PendingNonceManager,
+  resolvePendingNonce,
+  waitForRawReceipt,
+} from "../src/rpc/client.js";
 import { runBoundaryVerification } from "../src/verify/runner.js";
 
 const SENDER: Address = "0x1111111111111111111111111111111111111111";
@@ -540,6 +550,196 @@ describe("Fee Attribution & Settlement Reconciler", () => {
     expect(result.sponsorApproved).toBeNull();
     expect(result.feeBearer).toBe("NONE");
   });
+
+  it("same-block aggregate vault debit does not override a QuotaReserved log (two sponsored txs in one block)", async () => {
+    const gasUsed = 34_266n;
+    const price = 1_000_000_000n;
+    const fee = gasUsed * price;
+    const topics = encodeEventTopics({
+      abi: CHALLENGE_SPONSOR_ABI,
+      eventName: "QuotaReserved",
+      args: { sender: SENDER, nonce: 5n },
+    }) as Hex[];
+    const data = encodeAbiParameters(
+      [{ type: "uint256" }, { type: "uint256" }],
+      [330_000_000_000_000n, 19_670_000_000_000_000n],
+    );
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed,
+      effectiveGasPrice: price,
+      logs: [{ address: PAYER, topics, data, logIndex: "0x0" }],
+      vaultPrev: 410n * 10n ** 18n,
+      vaultCurr: 410n * 10n ** 18n - 2n * fee,
+    });
+    const result = await attributeTransactionFee(
+      client,
+      TX_HASH,
+      ATLANTIC_CONTRACTS.sponsorRegistry,
+      {
+        senderBalanceBeforeWei: 20_000_000_000_000_000n,
+        senderBalanceAfterWei: 20_000_000_000_000_000n,
+        quotaBeforeWei: 20_000_000_000_000_000n,
+        quotaAfterWei: 19_670_000_000_000_000n,
+      },
+    );
+    expect(result.classification).toBe("SPONSORED_APP_REVERT");
+    expect(result.payerVaultDeltaWei).toBe(-2n * fee);
+    expect(result.reconciliationNotes.some((n) => n.includes("aggregate"))).toBe(true);
+  });
+
+  it("same-block two sender-paid declines: sender delta -2*fee with unchanged quota still classifies as declined", async () => {
+    const gasUsed = 28_980n;
+    const price = 1_000_000_000n;
+    const fee = gasUsed * price;
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed,
+      effectiveGasPrice: price,
+      logs: [],
+    });
+    const result = await attributeTransactionFee(
+      client,
+      TX_HASH,
+      ATLANTIC_CONTRACTS.sponsorRegistry,
+      {
+        senderBalanceBeforeWei: 20_000_000_000_000_000n,
+        senderBalanceAfterWei: 20_000_000_000_000_000n - 2n * fee,
+        quotaBeforeWei: 20_000_000_000_000_000n,
+        quotaAfterWei: 20_000_000_000_000_000n,
+      },
+    );
+    expect(result.classification).toBe("SPONSOR_DECLINED_SENDER_PAID");
+    expect(result.feeBearer).toBe("SENDER_ORDINARY_BALANCE");
+  });
+
+  it("same-block mixed: vault moved for another tx but this sender paid exactly this fee -> declined (block aggregates are not conclusive)", async () => {
+    const gasUsed = 28_980n;
+    const price = 1_000_000_000n;
+    const fee = gasUsed * price;
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed,
+      effectiveGasPrice: price,
+      logs: [],
+      vaultPrev: 410n * 10n ** 18n,
+      vaultCurr: 410n * 10n ** 18n - fee,
+    });
+    const result = await attributeTransactionFee(
+      client,
+      TX_HASH,
+      ATLANTIC_CONTRACTS.sponsorRegistry,
+      {
+        senderBalanceBeforeWei: 20_000_000_000_000_000n,
+        senderBalanceAfterWei: 20_000_000_000_000_000n - fee,
+      },
+    );
+    expect(result.classification).toBe("SPONSOR_DECLINED_SENDER_PAID");
+    expect(result.sponsorDecisionSource).toBe("sender_balance_delta");
+    expect(result.payerVaultDeltaWei).toBe(-fee);
+  });
+
+  it("custom adapter decodeSponsorEvents override drives approval + quotaReservedWei", async () => {
+    class AlwaysApproveAdapter extends ChallengeSponsorAdapter {
+      override decodeSponsorEvents() {
+        return { hasApprovalLog: true, quotaReservedWei: 123n };
+      }
+    }
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed: 34_233n,
+      effectiveGasPrice: 1_000_000_000n,
+      logs: [],
+    });
+    const result = await attributeTransactionFee(
+      client,
+      TX_HASH,
+      ATLANTIC_CONTRACTS.sponsorRegistry,
+      undefined,
+      { adapter: new AlwaysApproveAdapter() },
+    );
+    expect(result.classification).toBe("SPONSORED_APP_REVERT");
+    expect(result.sponsorDecisionSource).toBe("payer_approval_log");
+    expect(result.quotaReservedWei).toBe(123n);
+  });
+
+  it("custom adapter identifyApproval override can force UNRESOLVED despite a real log", async () => {
+    class AlwaysUnresolvedAdapter extends ChallengeSponsorAdapter {
+      override identifyApproval() {
+        return { approved: null, source: "unresolved" as const, contradictory: false };
+      }
+    }
+    const topics = encodeEventTopics({
+      abi: CHALLENGE_SPONSOR_ABI,
+      eventName: "QuotaReserved",
+      args: { sender: SENDER, nonce: 5n },
+    }) as Hex[];
+    const data = encodeAbiParameters(
+      [{ type: "uint256" }, { type: "uint256" }],
+      [330_000_000_000_000n, 19_670_000_000_000_000n],
+    );
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed: 34_233n,
+      effectiveGasPrice: 1_000_000_000n,
+      logs: [{ address: PAYER, topics, data, logIndex: "0x0" }],
+    });
+    const result = await attributeTransactionFee(
+      client,
+      TX_HASH,
+      ATLANTIC_CONTRACTS.sponsorRegistry,
+      undefined,
+      { adapter: new AlwaysUnresolvedAdapter() },
+    );
+    expect(result.classification).toBe("SPONSORED_UNRESOLVED");
+    expect(result.feeBearer).toBe("UNRESOLVED");
+  });
+
+  it("explicit adapter getQuotaSnapshot is used when no pre/post snapshot is supplied", async () => {
+    let calls = 0;
+    class SnapshotAdapter extends ChallengeSponsorAdapter {
+      override async getQuotaSnapshot() {
+        calls++;
+        return {
+          quotaBeforeWei: 20_000_000_000_000_000n,
+          quotaAfterWei: 19_670_000_000_000_000n,
+        };
+      }
+    }
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed: 34_233n,
+      effectiveGasPrice: 1_000_000_000n,
+      logs: [],
+    });
+    const result = await attributeTransactionFee(
+      client,
+      TX_HASH,
+      ATLANTIC_CONTRACTS.sponsorRegistry,
+      undefined,
+      { adapter: new SnapshotAdapter() },
+    );
+    expect(calls).toBe(1);
+    expect(result.quotaBeforeWei).toBe(20_000_000_000_000_000n);
+    expect(result.quotaAfterWei).toBe(19_670_000_000_000_000n);
+    expect(result.classification).toBe("SPONSORED_APP_REVERT");
+  });
+
+  it("ChallengeSponsorAdapter supportsPayer and identifyFeePayer mappings", () => {
+    const adapter: SponsorAdapter = new ChallengeSponsorAdapter();
+    expect(adapter.supportsPayer(PAYER)).toBe(true);
+    expect(adapter.supportsPayer(SENDER)).toBe(false);
+    expect(adapter.identifyFeePayer("SPONSORED_SUCCESS")).toBe("SPONSOR_VAULT");
+    expect(adapter.identifyFeePayer("SPONSORED_APP_REVERT")).toBe("SPONSOR_VAULT");
+    expect(adapter.identifyFeePayer("SPONSOR_DECLINED_SENDER_PAID")).toBe("SENDER_ORDINARY_BALANCE");
+    expect(adapter.identifyFeePayer("SPONSORED_UNRESOLVED")).toBe("UNRESOLVED");
+  });
 });
 
 describe("Sponsor Pool Monitor", () => {
@@ -843,6 +1043,7 @@ describe("Relayer Guard & guardedSend", () => {
     });
     expect(sent.broadcasted).toBe(false);
     expect(sent.status).toBe("unconfirmed");
+    expect(sent.broadcastState).toBe("UNKNOWN");
     expect(sent.txHash).toMatch(/^0x[0-9a-f]{64}$/);
     expect(sent.receiptError).toContain("socket hang up");
     expect(sent.receiptError).toContain(sent.txHash!);
@@ -1033,5 +1234,189 @@ describe("Boundary Verification Runner Resilience", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// ── v1.1.8: nonce management ────────────────────────────────────────────────
+describe("Pending-nonce resolution & reservation", () => {
+  it("resolvePendingNonce prefers the pending tag when supported", async () => {
+    const client = {
+      getTransactionCount: vi.fn(async ({ blockTag }: { blockTag?: string }) =>
+        blockTag === "pending" ? 7 : 5,
+      ),
+    } as unknown as PublicClient;
+    const res = await resolvePendingNonce(client, SENDER);
+    expect(res).toMatchObject({ nonce: 7, latestNonce: 5, pendingNonce: 7, source: "pending", pendingSupported: true });
+  });
+
+  it("resolvePendingNonce falls back to latest explicitly when pending is unsupported", async () => {
+    const client = {
+      getTransactionCount: vi.fn(async ({ blockTag }: { blockTag?: string }) => {
+        if (blockTag === "pending") throw new Error("unknown block tag");
+        return 5;
+      }),
+    } as unknown as PublicClient;
+    const res = await resolvePendingNonce(client, SENDER);
+    expect(res).toMatchObject({ nonce: 5, latestNonce: 5, pendingNonce: null, source: "latest", pendingSupported: false });
+  });
+
+  it("PendingNonceManager hands out distinct sequential nonces in-process", async () => {
+    const client = {
+      getTransactionCount: vi.fn(async () => 5),
+    } as unknown as PublicClient;
+    const mgr = new PendingNonceManager(client);
+    expect(await mgr.next(SENDER)).toBe(5);
+    expect(await mgr.next(SENDER)).toBe(6);
+    expect(await mgr.next(SENDER)).toBe(7);
+    expect(mgr.lastReserved(SENDER)).toBe(7);
+    mgr.clear(SENDER);
+    expect(mgr.lastReserved(SENDER)).toBeUndefined();
+    expect(await mgr.next(SENDER)).toBe(5);
+  });
+
+  it("PendingNonceManager respects a higher on-chain pending nonce arriving later", async () => {
+    let chainNonce = 5;
+    const client = {
+      getTransactionCount: vi.fn(async () => chainNonce),
+    } as unknown as PublicClient;
+    const mgr = new PendingNonceManager(client);
+    expect(await mgr.next(SENDER)).toBe(5);
+    chainNonce = 10;
+    expect(await mgr.next(SENDER)).toBe(10);
+    expect(await mgr.next(SENDER)).toBe(11);
+  });
+});
+
+// ── v1.1.8: preflight RPC-failure handling ──────────────────────────────────
+describe("Preflight RPC-failure handling", () => {
+  it("WARNs (does not crash) when the pending nonce tag is unsupported but latest matches", async () => {
+    const client = {
+      ...createMockClient(),
+      getTransactionCount: vi.fn(async ({ blockTag }: { blockTag?: string }) => {
+        if (blockTag === "pending") throw new Error("unknown block tag");
+        return 5;
+      }),
+    } as unknown as PublicClient;
+    const report = await runPreflightGuard({ client, tx: makeBaseTx(), sender: SENDER });
+    expect(report.verdict).toBe("WARN");
+    const senderCheck = report.checks.find((c) => c.id === "sender_state");
+    expect(senderCheck?.severity).toBe("WARN");
+    expect(senderCheck?.summary).toContain("'pending' nonce tag");
+  });
+
+  it("BLOCKs with the expected pending nonce when queued txs are ahead", async () => {
+    const client = {
+      ...createMockClient(),
+      getTransactionCount: vi.fn(async ({ blockTag }: { blockTag?: string }) =>
+        blockTag === "pending" ? 7 : 5,
+      ),
+    } as unknown as PublicClient;
+    const report = await runPreflightGuard({ client, tx: makeBaseTx(), sender: SENDER });
+    expect(report.verdict).toBe("BLOCK");
+    expect(report.checks.find((c) => c.id === "sender_state")?.summary).toContain("expected 7");
+  });
+
+  it("BLOCKs (no crash) when the latest block lookup fails", async () => {
+    const client = {
+      ...createMockClient(),
+      getBlock: vi.fn(async () => {
+        throw new Error("block RPC down");
+      }),
+    } as unknown as PublicClient;
+    const report = await runPreflightGuard({ client, tx: makeBaseTx(), sender: SENDER });
+    expect(report.verdict).toBe("BLOCK");
+    expect(report.checks.find((c) => c.id === "payload_bounds")?.summary).toContain("unavailable");
+  });
+
+  it("BLOCKs when the sender balance cannot be read", async () => {
+    const client = {
+      ...createMockClient(),
+      getBalance: vi.fn(async () => {
+        throw new Error("balance RPC down");
+      }),
+    } as unknown as PublicClient;
+    const report = await runPreflightGuard({ client, tx: makeBaseTx(), sender: SENDER });
+    expect(report.verdict).toBe("BLOCK");
+    expect(report.checks.find((c) => c.id === "sender_state")?.summary).toContain("balance unavailable");
+  });
+
+  it("reports simulation-unavailable (not a claimed revert) on target transport errors", async () => {
+    const base = createMockClient();
+    const client = {
+      ...base,
+      call: vi.fn(async ({ to }: { to: Address }) => {
+        if (to.toLowerCase() === PAYER.toLowerCase()) {
+          return { data: "0x0000000000000000000000000000000000000000000000000000000000000001" };
+        }
+        throw new Error("ECONNREFUSED 127.0.0.1:8545");
+      }),
+    } as unknown as PublicClient;
+    const report = await runPreflightGuard({ client, tx: makeBaseTx(), sender: SENDER });
+    expect(report.verdict).toBe("BLOCK");
+    const body = report.checks.find((c) => c.id === "body_simulation");
+    expect(body?.summary).toContain("simulation unavailable");
+    expect(body?.summary).not.toContain("REVERT-DRAIN RISK");
+  });
+});
+
+// ── v1.1.8: guardedSend broadcast acceptance states ─────────────────────────
+describe("GuardedSend broadcast acceptance states", () => {
+  it("reports REJECTED when preflight blocks (never broadcast)", async () => {
+    const res = await guardedSend({
+      client: createMockClient({ bodyRevert: true }),
+      senderPrivateKey: ("0x" + "11".repeat(32)) as Hex,
+      tx: makeBaseTx({ data: REFERENCE_APP_CALLDATA.runRevert }),
+      waitForReceipt: false,
+    });
+    expect(res.broadcasted).toBe(false);
+    expect(res.broadcastState).toBe("REJECTED");
+    expect(res.status).toBe("blocked");
+  });
+
+  it("treats 'already known' as ACCEPTED and proceeds to receipt polling", async () => {
+    const key = ("0x" + "11".repeat(32)) as Hex;
+    const minedReceipt = { transactionHash: TX_HASH_LIKE, status: "0x1", gasUsed: "0x5208" };
+    const client = {
+      ...createMockClient(),
+      request: vi.fn(async ({ method }: { method: string }) => {
+        if (method === "eth_sendRawTransaction") throw new Error("transaction already known");
+        if (method === "eth_getTransactionReceipt") return minedReceipt;
+        if (method === "eth_estimateGas") return "0x5dc0";
+        throw new Error("archive unavailable");
+      }),
+    } as unknown as PublicClient;
+    const res = await guardedSend({
+      client,
+      senderPrivateKey: key,
+      tx: makeBaseTx(),
+      waitForReceipt: true,
+      receiptTimeoutMs: 1_000,
+    });
+    expect(res.broadcastState).toBe("ACCEPTED");
+    expect(res.status).toBe("confirmed");
+    expect(res.txHash).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+});
+
+// ── v1.1.8: verification safety gate + judge demo ───────────────────────────
+describe("Verification safety gate & judge demo", () => {
+  it("assertLiveConfirmation rejects live mode without --confirm-live", () => {
+    expect(() => assertLiveConfirmation({ dryRun: false, confirmLive: false })).toThrow(/--confirm-live/);
+    expect(() => assertLiveConfirmation({})).toThrow(/--confirm-live/);
+  });
+
+  it("assertLiveConfirmation allows dry-run and explicitly confirmed live mode", () => {
+    expect(() => assertLiveConfirmation({ dryRun: true, confirmLive: false })).not.toThrow();
+    expect(() => assertLiveConfirmation({ dryRun: false, confirmLive: true })).not.toThrow();
+  });
+
+  it("runJudgeDemo covers simulated scenarios and labels Account B evidence as historical", async () => {
+    const lines = await runJudgeDemo();
+    const joined = lines.join("\n");
+    expect(joined).toContain("[SIMULATED] 1. Sponsored success");
+    expect(joined).toContain("[SIMULATED] 4b. Attribution (declined)");
+    expect(joined).toContain("[HISTORICAL] 5. Account B control");
+    expect(joined).toContain("0x47e53cba8cc22b1080db5e799b954118589a2fccf4a65af806084b6739b44987");
+    expect(joined).toContain("No transactions were broadcast");
   });
 });

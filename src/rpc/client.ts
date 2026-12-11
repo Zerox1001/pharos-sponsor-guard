@@ -144,3 +144,93 @@ export async function waitForRawReceipt(
   if (!sawResponse && lastError) throw lastError;
   return null;
 }
+
+// ── Pending-nonce resolution & in-process reservation ───────────────────────
+
+export interface PendingNonceResolution {
+  /** Effective next nonce to use (pending when supported, else latest). */
+  nonce: number;
+  /** Latest *mined* nonce (expected next nonce). */
+  latestNonce: number;
+  /** Pending nonce when the RPC supports the `pending` block tag, else null. */
+  pendingNonce: number | null;
+  /** Which source `nonce` came from. Fallback is always explicit, never silent. */
+  source: "pending" | "latest";
+  pendingSupported: boolean;
+}
+
+/**
+ * Resolves the next usable nonce for `address`:
+ * - prefers the `pending` block tag (accounts for queued mempool txs),
+ * - falls back to `latest` ONLY when the RPC rejects/does not support
+ *   `pending`, and reports that via `source`/`pendingSupported` so callers
+ *   can surface a diagnostic instead of silently assuming.
+ * Throws only if even the `latest` lookup fails.
+ */
+export async function resolvePendingNonce(
+  client: PublicClient,
+  address: Address,
+): Promise<PendingNonceResolution> {
+  const latestNonce = await client.getTransactionCount({
+    address,
+    blockTag: "latest",
+  });
+  try {
+    const pendingNonce = await client.getTransactionCount({
+      address,
+      blockTag: "pending",
+    });
+    return {
+      nonce: pendingNonce,
+      latestNonce,
+      pendingNonce,
+      source: "pending",
+      pendingSupported: true,
+    };
+  } catch {
+    return {
+      nonce: latestNonce,
+      latestNonce,
+      pendingNonce: null,
+      source: "latest",
+      pendingSupported: false,
+    };
+  }
+}
+
+/**
+ * In-process nonce reservation on top of {@link resolvePendingNonce}.
+ * Concurrent callers in the same process receive distinct, monotonically
+ * increasing nonces instead of all assuming the same pending nonce.
+ * Reservations are memory-only: they do not survive restarts and do not
+ * coordinate across processes (callers needing multi-process safety must
+ * serialize nonce allocation themselves).
+ */
+export class PendingNonceManager {
+  private readonly reserved = new Map<string, number>();
+
+  constructor(private readonly client: PublicClient) {}
+
+  /** Returns the next nonce for `address` and reserves it in-process. */
+  async next(address: Address): Promise<number> {
+    const resolved = await resolvePendingNonce(this.client, address);
+    const key = address.toLowerCase();
+    const previous = this.reserved.get(key);
+    const nonce =
+      previous === undefined
+        ? resolved.nonce
+        : Math.max(resolved.nonce, previous + 1);
+    this.reserved.set(key, nonce);
+    return nonce;
+  }
+
+  /** Highest nonce reserved so far for `address` in this process, if any. */
+  lastReserved(address: Address): number | undefined {
+    return this.reserved.get(address.toLowerCase());
+  }
+
+  /** Drops in-process reservations for `address` (e.g. after a fatal send error). */
+  clear(address: Address): void {
+    this.reserved.delete(address.toLowerCase());
+  }
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import "dotenv/config";
+import { pathToFileURL } from "node:url";
 import { Command } from "commander";
 import { formatEther, formatGwei, getAddress, type Address, type Hex } from "viem";
 import { attributeTransactionFee } from "./diagnostics/feeAttribution.js";
@@ -22,12 +23,28 @@ program
   .description(
     "Preflight guard, receipt fee-attribution parser, sponsor pool monitor, and boundary verifier for Pharos 0x53 sponsored transactions.",
   )
-  .version("1.1.7");
+  .version("1.1.8");
 
 function printJson(obj: unknown): void {
   console.log(
     JSON.stringify(obj, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2),
   );
+}
+
+/**
+ * Verification safety gate (exported for tests): live verification broadcasts
+ * transactions and spends sponsor quota, so it requires explicit confirmation.
+ * Offline/historical modes (dry-run, judge-demo, attribute) never trigger this.
+ */
+export function assertLiveConfirmation(opts: {
+  dryRun?: boolean;
+  confirmLive?: boolean;
+}): void {
+  if (!opts.dryRun && !opts.confirmLive) {
+    throw new Error(
+      "Live verification requires explicit confirmation (--confirm-live): it broadcasts transactions and spends sponsor quota. Use --dry-run for a read-only check, or re-run with --confirm-live.",
+    );
+  }
 }
 
 // ── 1. preflight ────────────────────────────────────────────────────────────
@@ -245,11 +262,13 @@ program
     "Run the full on-chain boundary verification suite (Cases A, B, Account B control, optional Bonus C) and write submission reports",
   )
   .option("--dry-run", "Run read-only snapshots and preflight checks without broadcasting (defaults to separate reports/dry-run-* paths so the live SUBMISSION_PROOF.md is never overwritten)", false)
+  .option("--confirm-live", "Required for live mode: explicitly confirm broadcasting transactions and spending sponsor quota", false)
   .option("--rpc <url>", "RPC URL")
   .option("--out-md <path>", "Markdown report path (live default: reports/verification-report.md; dry-run default: reports/dry-run-report.md)")
   .option("--out-json <path>", "JSON report path (live default: reports/verification-report.json; dry-run default: reports/dry-run-report.json)")
   .option("--out-proof <path>", "Submission proof markdown path (live default: SUBMISSION_PROOF.md; dry-run default: reports/dry-run-proof.md)")
   .action(async (opts) => {
+    assertLiveConfirmation({ dryRun: Boolean(opts.dryRun), confirmLive: Boolean(opts.confirmLive) });
     const rpcUrl =
       opts.rpc || process.env.PHAROS_RPC_URL || PHAROS_ATLANTIC.publicRpcUrl;
     const client = createPharosClient(rpcUrl);
@@ -423,7 +442,13 @@ program
     }
   });
 
-program.parseAsync(process.argv).catch((err) => {
-  console.error("Error:", err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+const isMainModule =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(process.argv[1]!).href;
+
+if (isMainModule) {
+  program.parseAsync(process.argv).catch((err) => {
+    console.error("Error:", err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

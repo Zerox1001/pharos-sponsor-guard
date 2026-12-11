@@ -84,6 +84,197 @@ export interface FeeAttributionResult {
   reconciliationNotes: string[];
 }
 
+// ── Sponsor adapter architecture ────────────────────────────────────────────
+// Attribution evidence that is payer-specific (approval logs, quota reads,
+// decision heuristics) is isolated behind `SponsorAdapter` so custom sponsors
+// can plug in their own event shapes and policies without forking the core
+// reconciler. The default `ChallengeSponsorAdapter` preserves the exact
+// pre-1.1.8 behavior; `attributeTransactionFee` stays backward compatible
+// (the adapter is an optional trailing argument).
+
+export interface SponsorLogLike {
+  address: Address;
+  topics: Hex[];
+  data: Hex;
+}
+
+export interface DecodedSponsorEvents {
+  hasApprovalLog: boolean;
+  quotaReservedWei: bigint | null;
+}
+
+export interface ApprovalEvidence {
+  hasApprovalLog: boolean;
+  quotaDecreased: boolean;
+  quotaUnchanged: boolean;
+  senderOrdinaryDeltaWei: bigint | null;
+  totalFeeWei: bigint;
+  payerVaultDeltaWei: bigint | null;
+}
+
+export interface SponsorAdapter {
+  readonly id: string;
+  supportsPayer(payer: Address): boolean;
+  decodeSponsorEvents(
+    logs: readonly SponsorLogLike[],
+    payer: Address,
+    sender: Address,
+  ): DecodedSponsorEvents;
+  identifyApproval(evidence: ApprovalEvidence): {
+    approved: boolean | null;
+    source: SponsorDecisionSource;
+    contradictory: boolean;
+  };
+  identifyFeePayer(
+    classification: FeeClassification,
+  ): FeeAttributionResult["feeBearer"];
+  /** Optional archive quota reads (N−1/N). Only invoked when an adapter is explicitly supplied and no snapshot was provided. */
+  getQuotaSnapshot?(
+    client: PublicClient,
+    payer: Address,
+    sender: Address,
+    blockNumber: bigint,
+    prevBlock: bigint,
+  ): Promise<{ quotaBeforeWei: bigint | null; quotaAfterWei: bigint | null }>;
+}
+
+export interface AttributeOptions {
+  adapter?: SponsorAdapter;
+}
+
+/**
+ * Default adapter for the Atlantic `ChallengeSponsor`: decodes its
+ * `QuotaReserved(sender, nonce, reservedWei, remainingWei)` logs and applies
+ * the conservative evidence table (contradictions → unresolved, never guess).
+ */
+export class ChallengeSponsorAdapter implements SponsorAdapter {
+  readonly id = "challenge-sponsor";
+
+  supportsPayer(payer: Address): boolean {
+    return (
+      payer.toLowerCase() ===
+      ATLANTIC_CONTRACTS.challengeSponsor.toLowerCase()
+    );
+  }
+
+  decodeSponsorEvents(
+    logs: readonly SponsorLogLike[],
+    payer: Address,
+    sender: Address,
+  ): DecodedSponsorEvents {
+    for (const log of logs) {
+      if (log.address.toLowerCase() !== payer.toLowerCase()) continue;
+      if (!log.topics.length) continue;
+      try {
+        const decoded = decodeEventLog({
+          abi: CHALLENGE_SPONSOR_ABI,
+          data: log.data,
+          topics: log.topics as [Hex, ...Hex[]],
+        });
+        if (
+          decoded.eventName === "QuotaReserved" &&
+          decoded.args.sender.toLowerCase() === sender.toLowerCase()
+        ) {
+          return { hasApprovalLog: true, quotaReservedWei: decoded.args.reservedWei };
+        }
+      } catch {
+        // Ignore non-QuotaReserved logs
+      }
+    }
+    return { hasApprovalLog: false, quotaReservedWei: null };
+  }
+
+  identifyApproval(evidence: ApprovalEvidence): {
+    approved: boolean | null;
+    source: SponsorDecisionSource;
+    contradictory: boolean;
+  } {
+    const {
+      hasApprovalLog,
+      quotaDecreased,
+      quotaUnchanged,
+      senderOrdinaryDeltaWei,
+      totalFeeWei,
+      payerVaultDeltaWei,
+    } = evidence;
+    const senderPaidFullFee =
+      senderOrdinaryDeltaWei !== null &&
+      totalFeeWei > 0n &&
+      senderOrdinaryDeltaWei === -totalFeeWei;
+    const senderPaidZero =
+      senderOrdinaryDeltaWei !== null &&
+      totalFeeWei > 0n &&
+      senderOrdinaryDeltaWei === 0n;
+    if (hasApprovalLog) {
+      return { approved: true, source: "payer_approval_log", contradictory: false };
+    }
+    if (quotaDecreased && senderPaidFullFee) {
+      return { approved: null, source: "unresolved", contradictory: true };
+    }
+    if (quotaDecreased) {
+      return { approved: true, source: "challenge_quota_delta", contradictory: false };
+    }
+    if (senderPaidFullFee) {
+      return { approved: false, source: "sender_balance_delta", contradictory: false };
+    }
+    if (quotaUnchanged && !hasApprovalLog) {
+      return { approved: false, source: "challenge_quota_delta", contradictory: false };
+    }
+    if (
+      payerVaultDeltaWei === 0n &&
+      totalFeeWei > 0n &&
+      !hasApprovalLog &&
+      senderOrdinaryDeltaWei === null
+    ) {
+      return { approved: false, source: "vault_balance_unchanged", contradictory: false };
+    }
+    if (senderPaidZero && payerVaultDeltaWei !== 0n) {
+      return { approved: true, source: "sender_balance_delta", contradictory: false };
+    }
+    return { approved: null, source: "unresolved", contradictory: false };
+  }
+
+  identifyFeePayer(
+    classification: FeeClassification,
+  ): FeeAttributionResult["feeBearer"] {
+    return classification === "SPONSORED_SUCCESS" ||
+      classification === "SPONSORED_APP_REVERT"
+      ? "SPONSOR_VAULT"
+      : classification === "SPONSORED_UNRESOLVED"
+        ? "UNRESOLVED"
+        : "SENDER_ORDINARY_BALANCE";
+  }
+
+  async getQuotaSnapshot(
+    client: PublicClient,
+    payer: Address,
+    sender: Address,
+    blockNumber: bigint,
+    prevBlock: bigint,
+  ): Promise<{ quotaBeforeWei: bigint | null; quotaAfterWei: bigint | null }> {
+    if (!this.supportsPayer(payer)) {
+      return { quotaBeforeWei: null, quotaAfterWei: null };
+    }
+    const read = (block: bigint) =>
+      client
+        .readContract({
+          address: payer,
+          abi: CHALLENGE_SPONSOR_ABI,
+          functionName: "remainingBudgetWei",
+          args: [sender],
+          blockNumber: block,
+        })
+        .catch(() => null);
+    const [quotaBeforeWei, quotaAfterWei] = await Promise.all([
+      read(prevBlock),
+      read(blockNumber),
+    ]);
+    return { quotaBeforeWei, quotaAfterWei };
+  }
+}
+
+export const challengeSponsorAdapter = new ChallengeSponsorAdapter();
+
 /**
  * Inspects a transaction hash on Pharos Atlantic Testnet and reconciles exact fee attribution
  * using the transaction body, receipt, block base fee, sender ordinary balances (N-1 vs N),
@@ -94,7 +285,9 @@ export async function attributeTransactionFee(
   txHash: Hex,
   sponsorRegistry: Address = ATLANTIC_CONTRACTS.sponsorRegistry,
   prePostSnapshot?: PrePostBalanceSnapshot,
+  options?: AttributeOptions,
 ): Promise<FeeAttributionResult> {
+  const adapter: SponsorAdapter = options?.adapter ?? challengeSponsorAdapter;
   const [rawTx, receipt] = await Promise.all([
     getRawTransactionByHash(client, txHash),
     getRawTransactionReceipt(client, txHash),
@@ -182,30 +375,14 @@ export async function attributeTransactionFee(
       prePostSnapshot.senderBalanceBeforeWei;
   }
 
-  // Decode QuotaReserved log emitted by payer (persists on-chain even when target body reverts!)
+  // Decode sponsor approval evidence via the adapter (persists on-chain even
+  // when the target body reverts).
   let quotaReservedWei: bigint | null = null;
   let hasPayerApprovalLog = false;
-  if (isSponsored && payer && receipt.logs.length > 0) {
-    for (const log of receipt.logs) {
-      if (log.address.toLowerCase() !== payer.toLowerCase()) continue;
-      if (!log.topics.length) continue;
-      try {
-        const decoded = decodeEventLog({
-          abi: CHALLENGE_SPONSOR_ABI,
-          data: log.data,
-          topics: log.topics as [Hex, ...Hex[]],
-        });
-        if (
-          decoded.eventName === "QuotaReserved" &&
-          decoded.args.sender.toLowerCase() === sender.toLowerCase()
-        ) {
-          hasPayerApprovalLog = true;
-          quotaReservedWei = decoded.args.reservedWei;
-        }
-      } catch {
-        // Ignore non-QuotaReserved logs
-      }
-    }
+  if (isSponsored && payer) {
+    const decoded = adapter.decodeSponsorEvents(receipt.logs, payer, sender);
+    hasPayerApprovalLog = decoded.hasApprovalLog;
+    quotaReservedWei = decoded.quotaReservedWei;
   }
 
   let payerVaultDeltaWei: bigint | null = null;
@@ -235,8 +412,31 @@ export async function attributeTransactionFee(
     }
   }
 
-  const quotaBeforeWei = prePostSnapshot?.quotaBeforeWei ?? null;
-  const quotaAfterWei = prePostSnapshot?.quotaAfterWei ?? null;
+  let quotaBeforeWei = prePostSnapshot?.quotaBeforeWei ?? null;
+  let quotaAfterWei = prePostSnapshot?.quotaAfterWei ?? null;
+  // Optional archive reads via an explicitly supplied adapter only — the
+  // default path stays snapshot/log based for backward compatibility.
+  if (
+    (quotaBeforeWei === null || quotaAfterWei === null) &&
+    options?.adapter?.getQuotaSnapshot &&
+    isSponsored &&
+    payer
+  ) {
+    try {
+      const snap = await options.adapter.getQuotaSnapshot(
+        client,
+        payer,
+        sender,
+        blockNumber,
+        prevBlock,
+      );
+      quotaBeforeWei ??= snap.quotaBeforeWei;
+      quotaAfterWei ??= snap.quotaAfterWei;
+    } catch {
+      // Archive reads are best-effort; missing quota evidence degrades to
+      // log/delta heuristics or SPONSORED_UNRESOLVED below.
+    }
+  }
   const quotaDecreased =
     quotaBeforeWei !== null &&
     quotaAfterWei !== null &&
@@ -295,43 +495,17 @@ export async function attributeTransactionFee(
       //   - quota decreased AND sender paid the full fee  -> contradiction
       //   - sender paid zero AND vault unchanged          -> contradiction
       if (sponsorApproved === null) {
-        const senderPaidFullFee =
-          senderOrdinaryDeltaWei !== null &&
-          totalFeeWei > 0n &&
-          senderOrdinaryDeltaWei === -totalFeeWei;
-        const senderPaidZero =
-          senderOrdinaryDeltaWei !== null &&
-          totalFeeWei > 0n &&
-          senderOrdinaryDeltaWei === 0n;
-        if (hasPayerApprovalLog) {
-          sponsorApproved = true;
-          sponsorDecisionSource = "payer_approval_log";
-        } else if (quotaDecreased && senderPaidFullFee) {
-          sponsorDecisionSource = "unresolved";
-          contradictoryEvidence = true;
-        } else if (quotaDecreased) {
-          sponsorApproved = true;
-          sponsorDecisionSource = "challenge_quota_delta";
-        } else if (senderPaidFullFee) {
-          sponsorApproved = false;
-          sponsorDecisionSource = "sender_balance_delta";
-        } else if (quotaUnchanged && !hasPayerApprovalLog) {
-          sponsorApproved = false;
-          sponsorDecisionSource = "challenge_quota_delta";
-        } else if (
-          payerVaultDeltaWei === 0n &&
-          totalFeeWei > 0n &&
-          !hasPayerApprovalLog &&
-          senderOrdinaryDeltaWei === null
-        ) {
-          sponsorApproved = false;
-          sponsorDecisionSource = "vault_balance_unchanged";
-        } else if (senderPaidZero && payerVaultDeltaWei !== 0n) {
-          sponsorApproved = true;
-          sponsorDecisionSource = "sender_balance_delta";
-        } else {
-          sponsorDecisionSource = "unresolved";
-        }
+        const decision = adapter.identifyApproval({
+          hasApprovalLog: hasPayerApprovalLog,
+          quotaDecreased,
+          quotaUnchanged,
+          senderOrdinaryDeltaWei,
+          totalFeeWei,
+          payerVaultDeltaWei,
+        });
+        sponsorApproved = decision.approved;
+        sponsorDecisionSource = decision.source;
+        if (decision.contradictory) contradictoryEvidence = true;
       }
     }
   }
@@ -347,12 +521,7 @@ export async function attributeTransactionFee(
           : "SPONSORED_UNRESOLVED";
 
   const feeBearer: FeeAttributionResult["feeBearer"] =
-    classification === "SPONSORED_SUCCESS" ||
-    classification === "SPONSORED_APP_REVERT"
-      ? "SPONSOR_VAULT"
-      : classification === "SPONSORED_UNRESOLVED"
-        ? "UNRESOLVED"
-        : "SENDER_ORDINARY_BALANCE";
+    adapter.identifyFeePayer(classification);
 
   const notes: string[] = [];
   if (contradictoryEvidence) {

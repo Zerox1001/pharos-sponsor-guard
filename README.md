@@ -39,6 +39,7 @@ npm test                          # 36 unit tests, incl. the official Pharos 0x5
 npm run build
 npm run verify -- --dry-run --out-md reports/dry-run-report.md --out-json reports/dry-run-report.json --out-proof reports/dry-run-proof.md  # seeds public A/B/C addresses -> 5/5, exit 0; never overwrites SUBMISSION_PROOF.md (dry-run defaults are separate too)
 npm run secret-scan               # SECRET_SCAN PASS: 0 leaked secrets
+npm run judge-demo                # offline simulated scenarios + labeled historical B-control evidence
 ```
 
 **Live proof:** Account B control + two quota boundaries (identity/call isolation · revert-drain attribution), 6/6 transactions confirmed on Atlantic Testnet (`688689`) with wei-for-wei settlement reconciliation — see the [proof table below](#live-verified-on-chain-proof-atlantic-testnet-688689) and [`SUBMISSION_PROOF.md`](SUBMISSION_PROOF.md).
@@ -293,6 +294,18 @@ const pools = await snapshotSponsorPools({
   sponsors: [{ address: ATLANTIC_CONTRACTS.challengeSponsor, label: "ChallengeSponsor" }],
 });
 ```
+
+---
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) — layers, invariants, where code lives
+- [Protocol](docs/PROTOCOL.md) — 0x53 format, digests, fees/quota/water-level rules, version lineage
+- [Fee Attribution](docs/FEE-ATTRIBUTION.md) — classifications, evidence priority, SponsorAdapter
+- [Verification](docs/VERIFICATION.md) — offline / historical / live modes, exact commands
+- [Security](docs/SECURITY.md) — findings register, trust assumptions, residual risks
+
+Verification modes are deliberately separated: offline (`npm test`, `npm run judge-demo`), historical evidence (read-only `attribute` against the v1.1.0 proof), and live testnet (`npm run verify --confirm-live` only — live mode never runs without explicit confirmation and never spends quota implicitly).
 
 ---
 

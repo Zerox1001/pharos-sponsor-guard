@@ -24,6 +24,7 @@ import {
   decodeWillPayReturn,
   encodeWillPayCalldata,
 } from "../protocol/paymentContext.js";
+import { resolvePendingNonce } from "../rpc/client.js";
 import {
   computeIntrinsicGas,
   recoverEoaPayer,
@@ -96,10 +97,22 @@ export async function runPreflightGuard(
   const fieldErrors = validateSponsoredTxFields(tx);
   const intrinsicGas = computeIntrinsicGas(tx);
 
-  const [block, chainIdNum] = await Promise.all([
-    client.getBlock({ blockTag: "latest" }),
-    client.getChainId(),
-  ]);
+  let block: Awaited<ReturnType<PublicClient["getBlock"]>>;
+  let chainIdNum: number;
+  try {
+    [block, chainIdNum] = await Promise.all([
+      client.getBlock({ blockTag: "latest" }),
+      client.getChainId(),
+    ]);
+  } catch (err) {
+    // Missing latest-block/chain data is a hard preflight failure, not a crash:
+    // fee and chain invariants cannot be verified without it.
+    fieldErrors.push(
+      `latest block/chain unavailable: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    block = { baseFeePerGas: 0n } as Awaited<ReturnType<PublicClient["getBlock"]>>;
+    chainIdNum = Number(tx.chainId);
+  }
   const baseFeePerGas = block.baseFeePerGas ?? 0n;
 
   if (BigInt(chainIdNum) !== tx.chainId) {
@@ -134,19 +147,52 @@ export async function runPreflightGuard(
   });
 
   // ── 2. Sender state (nonce, code, ordinary balance for value) ────────────
-  const [senderNonce, senderCode, senderBalance] = await Promise.all([
-    client.getTransactionCount({ address: sender, blockTag: "latest" }),
-    client.getCode({ address: sender }),
-    client.getBalance({ address: sender }),
-  ]);
+  // Nonce resolution prefers the `pending` tag (queued mempool txs included);
+  // falling back to `latest` is surfaced as a diagnostic, never silent.
+  const [nonceResolutionOrNull, senderCodeResult, senderBalanceResult] =
+    await Promise.all([
+      resolvePendingNonce(client, sender).catch(() => null),
+      client.getCode({ address: sender }).catch(() => null),
+      client.getBalance({ address: sender }).catch(() => null),
+    ]);
+  const nonceResolution = nonceResolutionOrNull ?? {
+    nonce: -1,
+    latestNonce: -1,
+    pendingNonce: null,
+    source: "latest" as const,
+    pendingSupported: false,
+  };
+  const senderNonce = nonceResolution.nonce;
+  const senderCode = senderCodeResult;
+  const senderBalance = senderBalanceResult;
 
   const senderIssues: string[] = [];
   const senderWarnings: string[] = [];
-  if (BigInt(senderNonce) !== tx.nonce) {
+  if (!nonceResolutionOrNull) {
+    senderIssues.push(
+      "sender nonce unavailable from RPC (could not resolve pending/latest nonce) — default-deny",
+    );
+  }
+  if (senderCode === null) {
+    senderIssues.push(
+      "sender code unavailable from RPC (could not verify empty/EIP-7702 delegation code) — default-deny",
+    );
+  }
+  if (senderBalance === null) {
+    senderIssues.push(
+      "sender balance unavailable from RPC (could not verify value funding) — default-deny",
+    );
+  }
+  if (nonceResolutionOrNull && !nonceResolution.pendingSupported) {
+    senderWarnings.push(
+      "RPC does not support the 'pending' nonce tag; fell back to 'latest' nonce — queued transactions for this sender may be missed (refresh and re-check before broadcast)",
+    );
+  }
+  if (nonceResolutionOrNull && BigInt(senderNonce) !== tx.nonce) {
     // FAIL (not WARN): a stale/queued 0x53 nonce burns the sender's nonce+gas on
     // decline, so guardedSend must never broadcast a mismatched nonce.
     senderIssues.push(
-      `nonce mismatch: tx.nonce=${tx.nonce}, on-chain nonce=${senderNonce} (stale or queued nonce — refresh before broadcasting)`,
+      `nonce mismatch: tx.nonce=${tx.nonce}, on-chain nonce=${senderNonce} (expected ${senderNonce} from '${nonceResolution.source}' lookup, latest mined=${nonceResolution.latestNonce} — refresh the nonce before broadcasting)`,
     );
   }
   // Per spec: sender MUST have empty code or EIP-7702 delegation code (0xef0100...)
@@ -159,7 +205,7 @@ export async function runPreflightGuard(
       "sender has non-delegation contract code (0x53 requires empty code or EIP-7702 delegation)",
     );
   }
-  if (senderBalance < tx.value) {
+  if (senderBalance !== null && senderBalance < tx.value) {
     senderIssues.push(
       `sender ordinary balance (${formatEther(senderBalance)} PROS) < tx.value (${formatEther(tx.value)} PROS)`,
     );
@@ -179,11 +225,14 @@ export async function runPreflightGuard(
         ? senderIssues.join(" | ")
         : senderWarnings.length > 0
           ? senderWarnings.join(" | ")
-          : `nonce=${senderNonce}, ordinaryBalance=${formatEther(senderBalance)} PROS`,
+          : `nonce=${senderNonce}, ordinaryBalance=${formatEther(senderBalance ?? 0n)} PROS`,
     details: {
-      onChainNonce: senderNonce,
+      onChainNonce: nonceResolution.latestNonce,
+      pendingNonce: nonceResolution.pendingNonce ?? -1,
+      nonceSource: nonceResolution.source,
+      pendingSupported: nonceResolution.pendingSupported,
       txNonce: tx.nonce.toString(),
-      ordinaryBalanceWei: senderBalance.toString(),
+      ordinaryBalanceWei: (senderBalance ?? 0n).toString(),
       hasDelegationCode: isDelegated,
     },
   });
@@ -432,7 +481,7 @@ export async function runPreflightGuard(
         id: "body_simulation",
         label: "Target Body Execution Simulation (Revert-Drain Guard)",
         severity: "PASS",
-        summary: `eth_call to ${tx.to} succeeded with no application revert`,
+        summary: `eth_call to ${tx.to} succeeded with no application revert (simulation only — chain state may change before inclusion, so this is not a guarantee of on-chain execution)`,
       });
 
       try {
@@ -537,11 +586,19 @@ export async function runPreflightGuard(
         });
       }
     } catch (callErr) {
+      // Distinguish a confirmed application revert (revert-drain risk) from a
+      // simulation that simply could not run (transport/RPC failure). Both
+      // FAIL closed, but only the former may be *claimed* as a revert.
+      const revertLike =
+        findRevertHexData(callErr) !== null ||
+        /revert/i.test(extractRevertReason(callErr, targetAbi));
       checks.push({
         id: "body_simulation",
         label: "Target Body Execution Simulation (Revert-Drain Guard)",
         severity: "FAIL",
-        summary: `REVERT-DRAIN RISK: Target call reverts (${extractRevertReason(callErr, targetAbi)}). On Pharos 0x53, an included app-level revert STILL consumes sponsor quota and charges gas to the payer!`,
+        summary: revertLike
+          ? `REVERT-DRAIN RISK: Target call reverts (${extractRevertReason(callErr, targetAbi)}). On Pharos 0x53, an included app-level revert STILL consumes sponsor quota and charges gas to the payer!`
+          : `Target body simulation unavailable (RPC/transport error, not a confirmed revert): ${extractRevertReason(callErr)} — default-deny`,
       });
     }
   } else {
