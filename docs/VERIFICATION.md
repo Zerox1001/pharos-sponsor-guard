@@ -7,7 +7,7 @@ historical mode broadcasts, activates accounts, or spends quota.
 |------|---------|---------|-------------|---------------|
 | **Offline** | `npm test` · `npm run demo` · `npm run judge-demo` | None (mocked clients) | No | No |
 | **Historical evidence** | `npm run attribute -- <hash>` · reading `SUBMISSION_PROOF.md` | Read-only RPC | No | No |
-| **Live testnet** | `npm run verify --confirm-live` (keys in local `.env` only) | Atlantic | Yes — only with `--confirm-live` | Yes — only with `--confirm-live` |
+| **Live testnet** | `npm run verify -- --confirm-live` (keys in local `.env` only) | Atlantic | Yes — only with `--confirm-live` | Yes — only with `--confirm-live` |
 
 ## Offline mode
 
@@ -69,7 +69,7 @@ never overwrite `SUBMISSION_PROOF.md` or `reports/verification-report.*`
 
 ```bash
 cp .env.example .env   # local only — NEVER commit .env or keys
-npm run verify --confirm-live
+npm run verify -- --confirm-live
 ```
 
 Without `--confirm-live` the CLI refuses live mode with an explanatory error

@@ -222,8 +222,8 @@ Executes the full Step 2 boundary suite against `ChallengeSponsor` + `ReferenceA
 # Dry-run (key-less: seeds the public A/B/C proof addresses for read-only preflight predictions vs real budgets, zero quota spent):
 npm run verify -- --dry-run
 
-# Live on-chain verification (requires .env with Accounts A, B, C & Target App):
-npm run verify
+# Live on-chain verification (requires .env with Accounts A, B, C & Target App, and explicit confirmation):
+npm run verify -- --confirm-live
 ```
 
 ### 6. Wallet Budget Inspector & Secret Scanner
@@ -305,7 +305,7 @@ const pools = await snapshotSponsorPools({
 - [Verification](docs/VERIFICATION.md) — offline / historical / live modes, exact commands
 - [Security](docs/SECURITY.md) — findings register, trust assumptions, residual risks
 
-Verification modes are deliberately separated: offline (`npm test`, `npm run judge-demo`), historical evidence (read-only `attribute` against the v1.1.0 proof), and live testnet (`npm run verify --confirm-live` only — live mode never runs without explicit confirmation and never spends quota implicitly).
+Verification modes are deliberately separated: offline (`npm test`, `npm run judge-demo`), historical evidence (read-only `attribute` against the v1.1.0 proof), and live testnet (`npm run verify -- --confirm-live` only — live mode never runs without explicit confirmation and never spends quota implicitly).
 
 ---
 

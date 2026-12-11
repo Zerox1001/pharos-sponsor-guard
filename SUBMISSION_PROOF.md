@@ -51,7 +51,7 @@ npm ci
 npm test
 npm run build
 npm run verify -- --dry-run   # Read-only preflight check (zero quota spent)
-npm run verify                # Live on-chain verification against ChallengeSponsor
+npm run verify -- --confirm-live  # Live on-chain verification against ChallengeSponsor (explicit confirmation required)
 ```
 
 Full machine-readable evidence is saved in [reports/verification-report.json](reports/verification-report.json) and [reports/verification-report.md](reports/verification-report.md).

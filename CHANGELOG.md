@@ -116,9 +116,12 @@ Documentation-only release (no code behavior change):
   live Atlantic RPC output (`docs/demo-preflight-block.png`,
   `docs/demo-preflight-allow.png`, `docs/demo-attribution.png`,
   `docs/demo-monitor.png`).
-- `AUDIT.md` added: independent audit summary (compliance PASS, protocol/code
-  PASS 8.8/10, Critical 0 · High 0) with auditor live-execution results and the
-  v1.1.2 remediation record.
+- `AUDIT.md` added: verification summary (compliance PASS, protocol/code
+  PASS 8.8/10, Critical 0 · High 0) with live-execution results and the
+  v1.1.2 remediation record. (Early wording described this as an independent
+  audit; that characterization was later withdrawn in v1.1.4 — it was
+  AI-assisted in-session verification, not a nameable outside reviewer, and
+  the file was removed.)
 
 ## [1.1.2] — 10 Dec 2026
 
