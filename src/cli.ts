@@ -22,7 +22,7 @@ program
   .description(
     "Preflight guard, receipt fee-attribution parser, sponsor pool monitor, and boundary verifier for Pharos 0x53 sponsored transactions.",
   )
-  .version("1.1.3");
+  .version("1.1.4");
 
 function printJson(obj: unknown): void {
   console.log(
@@ -244,11 +244,11 @@ program
   .description(
     "Run the full on-chain boundary verification suite (Cases A, B, Account B control, optional Bonus C) and write submission reports",
   )
-  .option("--dry-run", "Run read-only snapshots and preflight checks without broadcasting", false)
+  .option("--dry-run", "Run read-only snapshots and preflight checks without broadcasting (defaults to separate reports/dry-run-* paths so the live SUBMISSION_PROOF.md is never overwritten)", false)
   .option("--rpc <url>", "RPC URL")
-  .option("--out-md <path>", "Markdown report path", "reports/verification-report.md")
-  .option("--out-json <path>", "JSON report path", "reports/verification-report.json")
-  .option("--out-proof <path>", "Submission proof markdown path", "SUBMISSION_PROOF.md")
+  .option("--out-md <path>", "Markdown report path (live default: reports/verification-report.md; dry-run default: reports/dry-run-report.md)")
+  .option("--out-json <path>", "JSON report path (live default: reports/verification-report.json; dry-run default: reports/dry-run-report.json)")
+  .option("--out-proof <path>", "Submission proof markdown path (live default: SUBMISSION_PROOF.md; dry-run default: reports/dry-run-proof.md)")
   .action(async (opts) => {
     const rpcUrl =
       opts.rpc || process.env.PHAROS_RPC_URL || PHAROS_ATLANTIC.publicRpcUrl;
@@ -259,6 +259,20 @@ program
       const trimmed = raw.trim();
       return (trimmed.startsWith("0x") ? trimmed : `0x${trimmed}`) as Hex;
     };
+
+    const resolvedOutMd =
+      opts.outMd ??
+      (opts.dryRun
+        ? "reports/dry-run-report.md"
+        : "reports/verification-report.md");
+    const resolvedOutJson =
+      opts.outJson ??
+      (opts.dryRun
+        ? "reports/dry-run-report.json"
+        : "reports/verification-report.json");
+    const resolvedOutProof =
+      opts.outProof ??
+      (opts.dryRun ? "reports/dry-run-proof.md" : "SUBMISSION_PROOF.md");
 
     const report = await runBoundaryVerification({
       client,
@@ -295,17 +309,17 @@ program
         process.env.MICRO_POOL_ACCOUNT_2_PRIVATE_KEY,
       ),
       dryRun: Boolean(opts.dryRun),
-      reportMarkdownPath: opts.outMd,
-      reportJsonPath: opts.outJson,
-      submissionProofPath: opts.outProof,
+      reportMarkdownPath: resolvedOutMd,
+      reportJsonPath: resolvedOutJson,
+      submissionProofPath: resolvedOutProof,
     });
 
     console.log(
       `\nVerification (${report.mode}) complete: ${report.summary.passedCases}/${report.summary.totalCases} cases passed.`,
     );
-    console.log(`Markdown report:  ${opts.outMd}`);
-    console.log(`JSON report:      ${opts.outJson}`);
-    console.log(`Submission proof: ${opts.outProof}`);
+    console.log(`Markdown report:  ${resolvedOutMd}`);
+    console.log(`JSON report:      ${resolvedOutJson}`);
+    console.log(`Submission proof: ${resolvedOutProof}`);
     if (report.summary.passedCases < report.summary.totalCases) {
       process.exitCode = 1;
     }

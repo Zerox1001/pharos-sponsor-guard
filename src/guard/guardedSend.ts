@@ -93,8 +93,28 @@ export async function guardedSend(
     };
   }
 
-  const { raw } = await signSponsoredTxAsSender(tx, senderPrivateKey);
-  const txHash = await sendRawSponsoredTx(client, raw);
+  const { raw, txHash: localTxHash } = await signSponsoredTxAsSender(
+    tx,
+    senderPrivateKey,
+  );
+  let txHash: Hex;
+  try {
+    txHash = await sendRawSponsoredTx(client, raw);
+  } catch (err) {
+    // The node may have accepted the tx before the connection failed, so the
+    // locally computed hash (deterministic for a typed tx) is preserved.
+    // broadcasted=false because acceptance is unconfirmed — callers must
+    // check this hash on-chain before any rebroadcast with the same nonce.
+    return {
+      broadcasted: false,
+      status: "unconfirmed",
+      preflight,
+      blockedReasons: [],
+      txHash: localTxHash,
+      receipt: null,
+      receiptError: `sendRawTransaction failed after signing; tx may already be accepted by the node — check txHash ${localTxHash} on-chain before rebroadcasting with the same nonce: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 
   if (!shouldWait) {
     return {

@@ -822,6 +822,28 @@ describe("Relayer Guard & guardedSend", () => {
     expect(res.txHash).toBe(txHash);
     expect(res.receiptError).toContain("socket hang up");
   });
+
+  it("guardedSend preserves the locally computed txHash when the send call itself errors", async () => {
+    const key = ("0x" + "11".repeat(32)) as Hex;
+    const sendErrorClient = {
+      ...createMockClient(),
+      request: vi.fn(async ({ method }: { method: string }) => {
+        if (method === "eth_sendRawTransaction") throw new Error("socket hang up");
+        return "0x5dc0";
+      }),
+    } as unknown as PublicClient;
+    const sent = await guardedSend({
+      client: sendErrorClient,
+      senderPrivateKey: key,
+      tx: makeBaseTx(),
+      waitForReceipt: false,
+    });
+    expect(sent.broadcasted).toBe(false);
+    expect(sent.status).toBe("unconfirmed");
+    expect(sent.txHash).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(sent.receiptError).toContain("socket hang up");
+    expect(sent.receiptError).toContain(sent.txHash!);
+  });
 });
 
 describe("Bonus C Concurrency Race Invariant", () => {

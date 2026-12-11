@@ -12,13 +12,13 @@
 
 ```bash
 npm ci
-npm test                          # 32 unit tests, incl. the official Pharos 0x53 spec vector bit-for-bit
+npm test                          # 33 unit tests, incl. the official Pharos 0x53 spec vector bit-for-bit
 npm run build
-npm run verify -- --dry-run       # seeds the public A/B/C proof addresses -> 5/5 cases passed, exit 0
+npm run verify -- --dry-run --out-md reports/dry-run-report.md --out-json reports/dry-run-report.json --out-proof reports/dry-run-proof.md  # seeds public A/B/C addresses -> 5/5, exit 0; never overwrites SUBMISSION_PROOF.md (dry-run defaults are separate too)
 npm run secret-scan               # SECRET_SCAN PASS: 0 leaked secrets
 ```
 
-**Live proof:** Account B control + two quota boundaries (identity/call isolation · revert-drain attribution), 6/6 transactions confirmed on Atlantic Testnet (`688689`) with wei-for-wei settlement reconciliation — see the [proof table below](#live-verified-on-chain-proof-atlantic-testnet-688689) and [`SUBMISSION_PROOF.md`](SUBMISSION_PROOF.md). Independent re-verification summary: [`AUDIT.md`](AUDIT.md).
+**Live proof:** Account B control + two quota boundaries (identity/call isolation · revert-drain attribution), 6/6 transactions confirmed on Atlantic Testnet (`688689`) with wei-for-wei settlement reconciliation — see the [proof table below](#live-verified-on-chain-proof-atlantic-testnet-688689) and [`SUBMISSION_PROOF.md`](SUBMISSION_PROOF.md).
 
 **Terminal evidence (real Atlantic RPC output, captured 10 Dec 2026):**
 
@@ -226,12 +226,14 @@ import {
 const client = createPharosClient();
 
 // 1. Broadcast a 0x53 tx ONLY when preflight & vault_eligibility pass:
+//    (refresh the nonce from chain — a stale/future nonce is a hard FAIL)
+const pendingNonce = BigInt(await client.getTransactionCount({ address: "0xYourSenderAddress", blockTag: "pending" }));
 const res = await guardedSend({
   client,
   senderPrivateKey: process.env.PRIVATE_KEY_A as `0x${string}`,
   tx: {
     chainId: PHAROS_ATLANTIC.chainId,
-    nonce: 0n,
+    nonce: pendingNonce,
     maxPriorityFeePerGas: 0n,
     maxFeePerGas: 2_000_000_000n,
     gasLimit: 150_000n,

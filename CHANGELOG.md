@@ -3,6 +3,28 @@
 All notable changes are documented here. This project follows the Atlantic
 testnet v0.19.0 sponsored-transaction (type 0x53) specification conventions.
 
+## [1.1.4] — 11 Dec 2026
+
+Reviewer-feedback fixes:
+
+- **Dry-run can no longer overwrite the live proof:** `verify --dry-run` now
+  defaults to separate `reports/dry-run-{report.md,report.json,proof.md}`
+  paths (live defaults unchanged); README judge commands pass the separate
+  paths explicitly. Explicit `--out-*` flags always win.
+- **`AUDIT.md` removed:** it described AI-assisted verification in terms that
+  could be read as a named external reviewer. The file and its README links
+  are deleted; the factual verification results remain in
+  `SUBMISSION_PROOF.md` and the live reports.
+- **README example:** nonce is fetched from chain (`pending` block tag)
+  instead of hardcoded `0n`, which the nonce-mismatch FAIL would block for
+  any used wallet.
+- **`guardedSend`:** a failure of the send RPC itself now returns
+  `status: "unconfirmed"` with the locally computed `txHash` preserved (the
+  node may have accepted the tx before the connection failed) instead of
+  throwing with the hash lost.
+- **Dependencies:** `vitest` upgraded to `^5.1.2`; `npm audit` reports
+  0 vulnerabilities (was 3 in dev tooling). 33/33 tests pass.
+
 ## [1.1.3] — 10 Dec 2026
 
 Documentation-only release (no code behavior change):
