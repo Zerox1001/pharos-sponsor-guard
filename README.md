@@ -10,6 +10,8 @@
 
 ## Judge Verification in 60 Seconds (No Private Keys)
 
+Requires Node.js 22.12+ (22.x), 24.x or 26+.
+
 ```bash
 npm ci
 npm test                          # 33 unit tests, incl. the official Pharos 0x53 spec vector bit-for-bit

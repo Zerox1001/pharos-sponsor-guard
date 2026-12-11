@@ -22,7 +22,7 @@ program
   .description(
     "Preflight guard, receipt fee-attribution parser, sponsor pool monitor, and boundary verifier for Pharos 0x53 sponsored transactions.",
   )
-  .version("1.1.4");
+  .version("1.1.5");
 
 function printJson(obj: unknown): void {
   console.log(

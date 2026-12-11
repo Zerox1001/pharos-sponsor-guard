@@ -3,6 +3,13 @@
 All notable changes are documented here. This project follows the Atlantic
 testnet v0.19.0 sponsored-transaction (type 0x53) specification conventions.
 
+## [1.1.5] — 11 Dec 2026
+
+- `engines.node` corrected to `^22.12.0 || ^24.0.0 || >=26.0.0` to match the
+  Vitest 5.1.2 requirement introduced in 1.1.4 (was `>=20.0.0`, which could
+  fail `npm test` on Node 20). README states the requirement above the judge
+  commands. No other change; v1.1.0 live proof unchanged.
+
 ## [1.1.4] — 11 Dec 2026
 
 Reviewer-feedback fixes:
