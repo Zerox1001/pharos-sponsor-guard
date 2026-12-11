@@ -1,5 +1,10 @@
 # Submission Boundary & Fee Attribution Proof — `pharos-sponsor-guard`
 
+> **Note on B2 (App-Level Revert):**  
+> Preflight correctly flags `ReferenceApp.run(0)` as a revert-drain risk and would have blocked it.  
+> We deliberately broadcasted B2 **only** to produce on-chain evidence that an approved + reverted `0x53` still burns sponsor quota and is distinguishable from a `willPay` decline.  
+> This is the core attribution claim of the submission.
+
 - **Track:** Track 2 — Reusable Preflight Guard, Fee-Attribution Parser & Pool Monitor (CLI + TypeScript SDK)
 - **Mode:** `LIVE`
 - **Generated:** 2026-12-10T11:39:35.409Z

@@ -8,6 +8,27 @@
 
 ![Pharos Sponsor Guard Terminal Demo](docs/demo.svg)
 
+## The Hard Problem We Solve
+
+On Pharos Atlantic, two completely different `0x53` outcomes produce **identical** `status = 0x0` receipts:
+
+| Outcome | `willPay` | Target | Who pays gas? | Quota burned? |
+|---------|-----------|--------|---------------|---------------|
+| App-level revert | Approved | Reverts | **Sponsor vault** | Yes |
+| Sponsor decline  | Rejected | — | **Sender** | No |
+
+Standard tooling cannot distinguish these cases. A naive “check receipt status” approach will silently mis-attribute fees and can let revert-drains burn sponsor budget.
+
+`pharos-sponsor-guard` is built around this boundary:
+
+- **Preflight** blocks the dangerous case *before* broadcast (stage 5: target `eth_call`).
+- **Attribution** separates the two outcomes after inclusion using `QuotaReserved` logs, balance deltas, and (when available) `debug_traceTransaction`.
+- We deliberately landed the dangerous case on-chain (**B2**) so the attribution logic could be proven, not just claimed.
+
+See [SUBMISSION_PROOF.md](./SUBMISSION_PROOF.md) for the full 6-case boundary evidence.
+
+---
+
 ## Judge Verification in 60 Seconds (No Private Keys)
 
 Requires Node.js 22.12+ (22.x), 24.x or 26+.
@@ -109,6 +130,23 @@ Copy `.env.example` to `.env` and fill in your RPC endpoint (dedicated ZAN or Al
 
 ```bash
 cp .env.example .env
+```
+
+---
+
+## Composition Example
+
+The SDK is designed to be dropped into relayers, agents, or custom CLIs.
+
+See [`examples/composition-relayer.ts`](./examples/composition-relayer.ts) for a minimal end-to-end flow:
+
+1. Build an unsigned `0x53` transaction
+2. Run `runPreflightGuard` (inspect or gate)
+3. Call `guardedSend` (default-deny)
+4. Run `attributeTransactionFee` after inclusion
+
+```bash
+npx tsx examples/composition-relayer.ts
 ```
 
 ---

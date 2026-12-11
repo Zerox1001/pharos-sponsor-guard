@@ -3,6 +3,20 @@
 All notable changes are documented here. This project follows the Atlantic
 testnet v0.19.0 sponsored-transaction (type 0x53) specification conventions.
 
+## [1.1.7] — 11 Dec 2026
+
+Documentation/example polish only (no core logic, protocol, or test changes):
+
+- README gains "The Hard Problem We Solve" (identical `status=0x0` receipts,
+  opposite fee bearers) before the judge-verification block, and a
+  "Composition Example" section pointing at the new minimal relayer flow.
+- `examples/composition-relayer.ts` added: build unsigned `0x53` tx →
+  `runPreflightGuard` → `guardedSend` (default-deny) →
+  `attributeTransactionFee`. Illustrative placeholders only; no keys.
+- `SUBMISSION_PROOF.md` gains a top note explaining B2 was deliberately
+  broadcast (despite preflight correctly flagging it) solely to prove the
+  approved+reverted quota-burn attribution claim on-chain.
+
 ## [1.1.6] — 11 Dec 2026
 
 Reviewer-list close-out (items 2–4 implemented with tests; item 1 prepared):
