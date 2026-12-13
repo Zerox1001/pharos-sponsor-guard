@@ -80,7 +80,7 @@ describe("CLI", () => {
   it("reports its version and lists the keyless commands", async () => {
     const version = await cli(["--version"]);
     expect(version.code).toBe(0);
-    expect(version.out.trim()).toBe("1.1.9");
+    expect(version.out.trim()).toBe("1.1.10");
 
     const help = await cli(["--help"]);
     expect(help.code).toBe(0);

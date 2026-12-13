@@ -2,14 +2,20 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  decodeFunctionData,
   formatEther,
   getAddress,
   hexToBigInt,
+  padHex,
   type Address,
   type Hex,
   type PublicClient,
 } from "viem";
-import { CHALLENGE_SPONSOR_ABI, SPONSOR_REGISTRY_ABI } from "../protocol/abis.js";
+import {
+  CHALLENGE_SPONSOR_ABI,
+  REFERENCE_APP_ABI,
+  SPONSOR_REGISTRY_ABI,
+} from "../protocol/abis.js";
 import { PHAROS_ATLANTIC, explorerTxUrl } from "../protocol/constants.js";
 import { createPharosClient } from "../rpc/client.js";
 import {
@@ -388,6 +394,8 @@ export interface HistoricalCaseResult {
   traceAvailability: TraceAvailability | null;
   blockNumber: bigint | null;
   blockHash: Hex | null;
+  /** Decoded application operation from tx.input (e.g. ReferenceApp.run(0), ChallengeSponsor.willPay(...)). */
+  decodedOperation: string | null;
   limitations: string[];
 }
 
@@ -403,23 +411,37 @@ export interface FinancialReconciliation {
     gasExpenditureWei: string | null;
     sponsorPaidWei: string | null;
     senderPaidWei: string | null;
+    /** Sum of gas fees for transactions whose fee bearer is UNRESOLVED (never silently folded into 0). */
+    unresolvedFeeWei: string | null;
+    /** True only when every recorded transaction has a known fee and a resolved fee bearer. */
+    attributionComplete: boolean;
     quotaConsumedWei: string | null;
   };
   /** Per approved transaction: what the policy reserved versus what gas actually cost. */
   reservations: Array<{
     id: string;
-    feeWei: string;
-    quotaReservedWei: string;
+    feeWei: string | null;
+    /** Manifest's expected reservation (wei). */
+    expectedReservationWei: string;
+    /** Observed reservation decoded from on-chain QuotaReserved log (wei), or null when unavailable. */
+    observedReservationWei: string | null;
+    /** Observed policy quota consumption N−1 → N (wei), or null when unavailable. */
+    observedQuotaConsumptionWei: string | null;
+    /** Backward-compatible alias for observedReservationWei. */
+    quotaReservedWei: string | null;
+    /** True when observedReservationWei equals expectedReservationWei; null when unobserved. */
+    reservationMatches: boolean | null;
     gasLimit: string | null;
     maxFeePerGasWei: string | null;
     /** gasLimit × maxFeePerGas — the policy's upfront reservation. */
     reservationProductWei: string | null;
-    /** Reserved ÷ actual fee, to four decimals (transaction-specific, not a protocol constant). */
+    /** Observed reservation ÷ actual fee, to four decimals (null when observed reservation is missing or fee is 0). */
     reservedPerFee: string | null;
   }>;
   sponsorVaultWindow: {
     movementWei: string | null;
     recordedSponsorPaidFeesWei: string | null;
+    unresolvedFeeWei: string | null;
     residualWei: string | null;
     residualAttribution: "UNEXPLAINED" | "NOT_COMPUTED";
     note: string;
@@ -432,6 +454,7 @@ export interface FinancialReconciliation {
     recordedTxsSent: number;
     balanceChangeWei: string | null;
     feesPaidWei: string;
+    unresolvedFeeWei: string | null;
     balanceReconciles: boolean | null;
     budgetChangeWei: string | null;
     quotaConsumedWei: string;
@@ -518,9 +541,12 @@ function verifyCase(
       traceAvailability: null,
       blockNumber: null,
       blockHash: null,
+      decodedOperation: null,
       limitations: [collected?.error ?? "no evidence was collected for this case"],
     };
   }
+
+  let decodedOperation: string | null = null;
 
   const account = (key: AccountKey) => lower(manifest.accounts[key].address);
   const contract = (key: ContractKey) => lower(manifest.contracts[key]);
@@ -538,6 +564,115 @@ function verifyCase(
 
   if (found) {
     const tx = ev.tx!;
+
+    // ── V119-03: Decode & verify application calldata and spoofed payerData ──
+    const txInput = tx.input;
+    if (c.to === "referenceApp") {
+      const expectedArg = c.id === "B2_APP_REVERT_ATTRIBUTION" ? "0" : "1";
+      const expectedOp = `ReferenceApp.run(${expectedArg})`;
+      if (!txInput || txInput === "0x") {
+        a.push(
+          checkAssertion({
+            id: "call_operation",
+            label: "Decoded application operation (calldata)",
+            expected: expectedOp,
+            observed: null,
+            note: "tx.input was empty or unavailable",
+          }),
+        );
+      } else {
+        try {
+          const decoded = decodeFunctionData({
+            abi: REFERENCE_APP_ABI,
+            data: txInput,
+          });
+          const argText = decoded.args?.map((x) => String(x)).join(", ") ?? "";
+          decodedOperation = `ReferenceApp.${decoded.functionName}(${argText})`;
+          a.push(
+            checkAssertion({
+              id: "call_operation",
+              label: "Decoded application operation (calldata)",
+              expected: expectedOp,
+              observed: decodedOperation,
+            }),
+          );
+        } catch {
+          decodedOperation = `unrecognized(${txInput.slice(0, 10)})`;
+          a.push(
+            checkAssertion({
+              id: "call_operation",
+              label: "Decoded application operation (calldata)",
+              expected: expectedOp,
+              observed: decodedOperation,
+              note: "calldata did not decode against ReferenceApp ABI",
+            }),
+          );
+        }
+      }
+    } else if (c.to === "challengeSponsor") {
+      const expectedOp = `ChallengeSponsor.willPay(sender=${account(c.sender)})`;
+      if (!txInput || txInput === "0x") {
+        a.push(
+          checkAssertion({
+            id: "call_operation",
+            label: "Decoded application operation (calldata)",
+            expected: expectedOp,
+            observed: null,
+            note: "tx.input was empty or unavailable",
+          }),
+        );
+      } else {
+        try {
+          const decoded = decodeFunctionData({
+            abi: CHALLENGE_SPONSOR_ABI,
+            data: txInput,
+          });
+          if (decoded.functionName === "willPay") {
+            const ctx = decoded.args[0] as { sender: Address };
+            decodedOperation = `ChallengeSponsor.willPay(sender=${lower(ctx.sender)})`;
+          } else {
+            decodedOperation = `ChallengeSponsor.${decoded.functionName}(...)`;
+          }
+          a.push(
+            checkAssertion({
+              id: "call_operation",
+              label: "Decoded application operation (calldata)",
+              expected: expectedOp,
+              observed: decodedOperation,
+            }),
+          );
+        } catch {
+          decodedOperation = `unrecognized(${txInput.slice(0, 10)})`;
+          a.push(
+            checkAssertion({
+              id: "call_operation",
+              label: "Decoded application operation (calldata)",
+              expected: expectedOp,
+              observed: decodedOperation,
+              note: "calldata did not decode against ChallengeSponsor ABI",
+            }),
+          );
+        }
+      }
+    }
+
+    if (c.identityQuotaAccount) {
+      const expectedSpoofAddr = getAddress(
+        manifest.accounts[c.identityQuotaAccount].address,
+      );
+      const expectedPayerData = lower(padHex(expectedSpoofAddr, { size: 32 }))!;
+      const rawPayerData = tx.payerData ?? tx.payer_data;
+      a.push(
+        checkAssertion({
+          id: "spoofed_payer_data",
+          label: `Spoofed payerData encodes Account ${c.identityQuotaAccount} (${expectedSpoofAddr})`,
+          expected: expectedPayerData,
+          observed: rawPayerData ? lower(rawPayerData) : null,
+          note: rawPayerData ? undefined : "tx.payerData was not returned by the node",
+        }),
+      );
+    }
+
     a.push(
       checkAssertion({ id: "tx_hash", label: "Transaction hash", expected: lower(c.txHash), observed: lower(tx.hash) }),
       checkAssertion({ id: "tx_type", label: "Transaction type", expected: lower(c.txType), observed: lower(tx.type) }),
@@ -670,6 +805,7 @@ function verifyCase(
     traceAvailability: found ? result.traceAvailability : null,
     blockNumber: found ? result.blockNumber : null,
     blockHash: found ? ev.block?.hash ?? null : null,
+    decodedOperation,
     limitations: found
       ? result.evidence.filter((e) => e.availability === "UNAVAILABLE").map((e) => `${e.source}: ${e.limitation ?? e.interpretation}`)
       : [],
@@ -709,39 +845,78 @@ function reconcileFinances(
     const value = transactions.find((x) => x.id === id)?.quotaDeltaWei;
     return value === null || value === undefined ? null : BigInt(value);
   };
-  // A total over five of six fees is not a total: one missing fee makes it unknown.
-  const total = (bearer: "SPONSOR_VAULT" | "SENDER_ORDINARY_BALANCE" | null): string | null => {
-    // Bearer null: every fee. Otherwise only the fees that bearer paid.
-    const values = manifest.cases.map((c) => {
-      const r = attribution.get(c.id);
-      return !r ? null : bearer === null || r.feeBearer === bearer ? r.totalFeeWei : 0n;
-    });
-    return values.includes(null) ? null : str(sum(values as bigint[]));
+  // V119-01: Exact financial totals — never drop unresolved fees or fold unknown values into 0.
+  const allAttributed = manifest.cases.every((c) => attribution.has(c.id));
+  const sumForBearers = (
+    predicate: (r: FeeAttributionResult) => boolean,
+  ): string | null => {
+    if (!allAttributed) return null;
+    let acc = 0n;
+    for (const c of manifest.cases) {
+      const r = attribution.get(c.id)!;
+      if (predicate(r)) acc += r.totalFeeWei;
+    }
+    return acc.toString();
   };
+  const gasExpenditureWei = sumForBearers(() => true);
+  const sponsorPaidWei = sumForBearers((r) => r.feeBearer === "SPONSOR_VAULT");
+  const senderPaidWei = sumForBearers(
+    (r) => r.feeBearer === "SENDER_ORDINARY_BALANCE",
+  );
+  const unresolvedFeeWei = sumForBearers(
+    (r) =>
+      r.feeBearer === "UNRESOLVED" ||
+      (r.feeBearer === "NONE" && r.totalFeeWei > 0n),
+  );
+  const attributionComplete =
+    allAttributed && unresolvedFeeWei !== null && BigInt(unresolvedFeeWei) === 0n;
   const totals = {
-    gasExpenditureWei: total(null),
-    sponsorPaidWei: total("SPONSOR_VAULT"),
-    senderPaidWei: total("SENDER_ORDINARY_BALANCE"),
+    gasExpenditureWei,
+    sponsorPaidWei,
+    senderPaidWei,
+    unresolvedFeeWei,
+    attributionComplete,
     quotaConsumedWei: str(sum(approved.map((c) => quotaDeltaOf(c.id)))),
   };
 
-  const reservations = approved.flatMap((c) => {
+  // V119-05: Separate expected vs observed reservation; compute ratio from OBSERVED reservation only.
+  const reservations = approved.map((c) => {
     const r = attribution.get(c.id);
     const tx = evidence.cases.find((x) => x.id === c.id)?.evidence?.tx;
-    if (!r || r.totalFeeWei === 0n) return [];
     const gasLimit = tx?.gas ? hexToBigInt(tx.gas) : null;
     const maxFee = tx?.maxFeePerGas ? hexToBigInt(tx.maxFeePerGas) : null;
-    return [
-      {
-        id: c.id,
-        feeWei: r.totalFeeWei.toString(),
-        quotaReservedWei: c.quotaReservedWei!,
-        gasLimit: str(gasLimit),
-        maxFeePerGasWei: str(maxFee),
-        reservationProductWei: gasLimit !== null && maxFee !== null ? (gasLimit * maxFee).toString() : null,
-        reservedPerFee: ((BigInt(c.quotaReservedWei!) * 10_000n) / r.totalFeeWei).toString().padStart(5, "0").replace(/(\d{4})$/, ".$1"),
-      },
-    ];
+    const observedRes = r?.quotaReservedWei ?? null;
+    const observedConsumed =
+      r && r.quotaBeforeWei !== null && r.quotaAfterWei !== null
+        ? r.quotaBeforeWei - r.quotaAfterWei
+        : null;
+    const feeWei = r ? r.totalFeeWei : null;
+    const reservedPerFee =
+      observedRes !== null && feeWei !== null && feeWei > 0n
+        ? ((observedRes * 10_000n) / feeWei)
+            .toString()
+            .padStart(5, "0")
+            .replace(/(\d{4})$/, ".$1")
+        : null;
+    return {
+      id: c.id,
+      feeWei: str(feeWei),
+      expectedReservationWei: c.quotaReservedWei!,
+      observedReservationWei: str(observedRes),
+      observedQuotaConsumptionWei: str(observedConsumed),
+      quotaReservedWei: str(observedRes),
+      reservationMatches:
+        observedRes !== null
+          ? observedRes.toString() === c.quotaReservedWei
+          : null,
+      gasLimit: str(gasLimit),
+      maxFeePerGasWei: str(maxFee),
+      reservationProductWei:
+        gasLimit !== null && maxFee !== null
+          ? (gasLimit * maxFee).toString()
+          : null,
+      reservedPerFee,
+    };
   });
 
   const v = evidence.window.sponsorVault;
@@ -749,24 +924,42 @@ function reconcileFinances(
     v.initial?.value !== null && v.initial?.value !== undefined && v.final?.value !== null && v.final?.value !== undefined
       ? v.initial.value - v.final.value
       : null;
-  const residual = movement !== null && totals.sponsorPaidWei !== null ? movement - BigInt(totals.sponsorPaidWei) : null;
+  // Do not compute a vault residual if attribution is incomplete (unresolved fees could belong to the vault).
+  const residual =
+    movement !== null &&
+    totals.sponsorPaidWei !== null &&
+    totals.attributionComplete
+      ? movement - BigInt(totals.sponsorPaidWei)
+      : null;
   const sponsorVaultWindow = {
     movementWei: str(movement),
     recordedSponsorPaidFeesWei: totals.sponsorPaidWei,
+    unresolvedFeeWei: totals.unresolvedFeeWei,
     residualWei: str(residual),
     residualAttribution: residual === null ? ("NOT_COMPUTED" as const) : ("UNEXPLAINED" as const),
-    note: "Whole-window movement of a sponsor vault shared with other users, versus the fees of the sponsor-paid transactions recorded here. The residual is not attributed to this project or to anyone else: the evidence does not say which transactions caused it.",
+    note: !totals.attributionComplete
+      ? "Whole-window vault residual is NOT_COMPUTED because one or more recorded transactions have unresolved or unavailable fee attribution."
+      : "Whole-window movement of a sponsor vault shared with other users, versus the fees of the sponsor-paid transactions recorded here. The residual is not attributed to this project or to anyone else: the evidence does not say which transactions caused it.",
   };
 
   const accounts = evidence.window.accounts.map((acc) => {
     // Only gas the account itself paid touches its ordinary balance; only
     // approved transactions touch its policy quota.
     const mine = manifest.cases.filter((c) => lower(manifest.accounts[c.sender].address) === acc.address.toLowerCase());
-    const senderPaid = mine.filter((c) => attribution.get(c.id)?.feeBearer === "SENDER_ORDINARY_BALANCE");
-    // An unattributed transaction of this account makes its fee total unknown, not smaller.
-    const feesPaid = mine.some((c) => !attribution.get(c.id))
+    const hasMissingAttr = mine.some((c) => !attribution.get(c.id));
+    const unresolvedMine = mine.filter((c) => {
+      const r = attribution.get(c.id);
+      return r !== undefined && (r.feeBearer === "UNRESOLVED" || (r.feeBearer === "NONE" && r.totalFeeWei > 0n));
+    });
+    const accountUnresolvedWei = hasMissingAttr
       ? null
-      : sum(senderPaid.map((c) => attribution.get(c.id)!.totalFeeWei));
+      : sum(unresolvedMine.map((c) => attribution.get(c.id)!.totalFeeWei));
+    const senderPaid = mine.filter((c) => attribution.get(c.id)?.feeBearer === "SENDER_ORDINARY_BALANCE");
+    // An unattributed or unresolved transaction of this account makes its fee liability unknown, never zero.
+    const feesPaid =
+      hasMissingAttr || unresolvedMine.length > 0
+        ? null
+        : sum(senderPaid.map((c) => attribution.get(c.id)!.totalFeeWei));
     const approvedMine = mine.filter((c) => c.quotaReservedWei !== null);
     const quotaConsumedByAccount = sum(approvedMine.map((c) => quotaDeltaOf(c.id)));
     const balanceChange = acc.initial.balance?.value != null && acc.final.balance?.value != null ? acc.initial.balance.value - acc.final.balance.value : null;
@@ -780,6 +973,7 @@ function reconcileFinances(
       recordedTxsSent: mine.length,
       balanceChangeWei: str(balanceChange),
       feesPaidWei: feesPaid === null ? "unavailable" : feesPaid.toString(),
+      unresolvedFeeWei: str(accountUnresolvedWei),
       balanceReconciles: balanceChange !== null && feesPaid !== null ? balanceChange === feesPaid : null,
       budgetChangeWei: str(budgetChange),
       quotaConsumedWei: quotaConsumedByAccount === null ? "unavailable" : quotaConsumedByAccount.toString(),
@@ -808,8 +1002,28 @@ function reconcileFinances(
     checkAssertion({ id: "total_gas_expenditure_wei", label: "Total gas expenditure of the six recorded transactions (wei)", expected: manifest.totals.recordedGasExpenditureWei, observed: totals.gasExpenditureWei }),
     checkAssertion({ id: "sponsor_paid_wei", label: "Gas paid by the sponsor vault (wei)", expected: manifest.totals.sponsorPaidWei, observed: totals.sponsorPaidWei }),
     checkAssertion({ id: "sender_paid_wei", label: "Gas paid by senders (wei)", expected: manifest.totals.senderPaidWei, observed: totals.senderPaidWei }),
+    checkAssertion({ id: "unresolved_fee_wei", label: "Unresolved gas fees (wei)", expected: "0", observed: totals.unresolvedFeeWei }),
     checkAssertion({ id: "quota_consumed_wei", label: "Policy quota consumed by the approved transactions (wei)", expected: manifest.totals.quotaConsumedWei, observed: totals.quotaConsumedWei }),
   );
+  if (
+    totals.gasExpenditureWei !== null &&
+    totals.sponsorPaidWei !== null &&
+    totals.senderPaidWei !== null &&
+    totals.unresolvedFeeWei !== null
+  ) {
+    const sumOfParts =
+      BigInt(totals.sponsorPaidWei) +
+      BigInt(totals.senderPaidWei) +
+      BigInt(totals.unresolvedFeeWei);
+    a.push(
+      checkAssertion({
+        id: "financial_totals_balance",
+        label: "Total gas expenditure equals sponsor-paid + sender-paid + unresolved fees (wei)",
+        expected: totals.gasExpenditureWei,
+        observed: sumOfParts.toString(),
+      }),
+    );
+  }
   // Cross-checks that depend on the accounts having no other activity: reported, not deciding.
   for (const acc of accounts) {
     const reconciles = (flag: boolean | null): VerificationStatus =>
@@ -822,7 +1036,7 @@ function reconcileFinances(
   }
   for (const r of reservations) {
     a.push(
-      checkAssertion({ id: `reservation_${r.id}_formula`, label: `${r.id}: reservation equals gasLimit × maxFeePerGas`, expected: r.quotaReservedWei, observed: r.reservationProductWei ?? undefined, mandatory: false }),
+      checkAssertion({ id: `reservation_${r.id}_formula`, label: `${r.id}: observed reservation equals gasLimit × maxFeePerGas`, expected: r.observedReservationWei ?? r.expectedReservationWei, observed: r.reservationProductWei ?? undefined, mandatory: false }),
     );
   }
   return { transactions, totals, reservations, sponsorVaultWindow, accounts, assertions: a, status: combineMandatory(a) };
@@ -1021,12 +1235,12 @@ export function renderHistoricalMarkdown(result: HistoricalVerificationResult): 
     "",
     "## 1. Transactions",
     "",
-    "| Case | Status | Block | Classification | Actual gas fee | Fee bearer | Confidence | Trace |",
-    "| :--- | :--- | ---: | :--- | ---: | :--- | :--- | :--- |",
+    "| Case | Status | Block | Operation | Classification | Actual gas fee | Fee bearer | Confidence | Trace |",
+    "| :--- | :--- | ---: | :--- | :--- | ---: | :--- | :--- | :--- |",
   ];
   for (const c of result.cases) {
     lines.push(
-      `| **${c.short}** ${c.label} · [\`${c.txHash.slice(0, 12)}…\`](${c.explorerUrl}) | ${c.status} | ${c.blockNumber ?? "—"} | ${c.attribution?.classification ?? "UNKNOWN"} | ${c.attribution ? pros(c.attribution.totalFeeWei.toString()) : "UNKNOWN"} | ${c.attribution?.feeBearer ?? "UNKNOWN"} | ${c.attribution?.evidenceConfidence ?? "NOT_APPLICABLE"} | ${c.traceAvailability ?? "NOT_APPLICABLE"} |`,
+      `| **${c.short}** ${c.label} · [\`${c.txHash.slice(0, 12)}…\`](${c.explorerUrl}) | ${c.status} | ${c.blockNumber ?? "—"} | \`${c.decodedOperation ?? "unavailable"}\` | ${c.attribution?.classification ?? "UNKNOWN"} | ${c.attribution ? pros(c.attribution.totalFeeWei.toString()) : "UNKNOWN"} | ${c.attribution?.feeBearer ?? "UNKNOWN"} | ${c.attribution?.evidenceConfidence ?? "NOT_APPLICABLE"} | ${c.traceAvailability ?? "NOT_APPLICABLE"} |`,
     );
   }
   lines.push("", "## 2. Boundaries and control", "", "| Group | Cases | Status |", "| :--- | :--- | :--- |");
@@ -1097,13 +1311,13 @@ export function renderHistoricalMarkdown(result: HistoricalVerificationResult): 
     lines.push(`| ${k} | ${v ?? "UNKNOWN"} |`);
   }
   if (result.finance.reservations.length > 0) {
-    lines.push("", "### Policy quota reserved versus actual gas expenditure", "", "| Case | Reserved = gasLimit × maxFeePerGas (wei) | Actual gas fee (wei) | Reserved ÷ fee |", "| :--- | ---: | ---: | ---: |");
+    lines.push("", "### Policy quota reserved versus actual gas expenditure", "", "| Case | Observed reservation (wei) | Expected reservation (wei) | Actual gas fee (wei) | Observed reserved ÷ fee |", "| :--- | ---: | ---: | ---: | ---: |");
     for (const r of result.finance.reservations) {
-      lines.push(`| ${r.id} | ${r.quotaReservedWei} (${r.gasLimit ?? "?"} × ${r.maxFeePerGasWei ?? "?"}) | ${r.feeWei} | ${r.reservedPerFee ?? "—"} |`);
+      lines.push(`| ${r.id} | ${r.observedReservationWei ?? "unavailable"} (${r.gasLimit ?? "?"} × ${r.maxFeePerGasWei ?? "?"}) | ${r.expectedReservationWei} | ${r.feeWei ?? "unavailable"} | ${r.reservedPerFee ?? "unavailable"} |`);
     }
     lines.push(
       "",
-      "The reservation is what the sponsor policy holds back upfront (`gasLimit × maxFeePerGas`); the gas fee is what execution actually cost (`gasUsed × effectiveGasPrice`) and what the SponsorRegistry settles from the vault. The ratio is a property of these specific transactions, not a protocol constant.",
+      "The reservation is what the sponsor policy holds back upfront (`gasLimit × maxFeePerGas`); the gas fee is what execution actually cost (`gasUsed × effectiveGasPrice`) and what the SponsorRegistry settles from the vault. The ratio is computed from observed reservation evidence only (unavailable when missing or fee is zero) and is a property of these specific transactions, not a protocol constant.",
     );
   }
   const w = result.finance.sponsorVaultWindow;

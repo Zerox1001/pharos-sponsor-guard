@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 760" width="1400" height="760" role="img" aria-label="Pharos Sponsor Guard Architecture">
+  <defs>
+    <style>
+      .bg { fill: #0b1120; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 36px; font-weight: 700; fill: #f8fafc; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 18px; fill: #94a3b8; }
+      .box { fill: #111827; stroke: #38bdf8; stroke-width: 2; rx: 12; }
+      .box-side { fill: #111827; stroke: #34d399; stroke-width: 2; rx: 12; }
+      .box-warn { fill: #111827; stroke: #f59e0b; stroke-width: 2; rx: 12; }
+      .box-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 19px; font-weight: 700; fill: #f1f5f9; }
+      .box-fn { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 14px; fill: #7dd3fc; }
+      .box-fn-green { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 14px; fill: #6ee7b7; }
+      .box-fn-amber { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 14px; fill: #fcd34d; }
+      .arrow { stroke: #64748b; stroke-width: 2.5; fill: none; marker-end: url(#arrowhead); }
+      .section-label { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 15px; font-weight: 700; fill: #38bdf8; letter-spacing: 1px; }
+      .section-label-green { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 15px; font-weight: 700; fill: #34d399; letter-spacing: 1px; }
+      .footer { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 14px; fill: #64748b; }
+    </style>
+    <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#64748b" />
+    </marker>
+  </defs>
+
+  <rect class="bg" width="1400" height="760" />
+
+  <text x="60" y="68" class="title">Pharos Sponsor Guard — Architecture</text>
+  <text x="60" y="100" class="sub">Reusable TypeScript SDK &amp; CLI for native Pharos 0x53 sponsored transactions (v1.1.10)</text>
+
+  <!-- Main Transaction Lifecycle Column -->
+  <text x="60" y="152" class="section-label">TRANSACTION LIFECYCLE PIPELINE</text>
+
+  <rect class="box" x="60" y="170" width="420" height="74" />
+  <text x="270" y="202" text-anchor="middle" class="box-title">Developer / Wallet / Application</text>
+  <text x="270" y="226" text-anchor="middle" class="box-fn">Type 0x53 sponsored tx + payerData</text>
+
+  <line class="arrow" x1="270" y1="244" x2="270" y2="274" />
+
+  <rect class="box" x="60" y="276" width="420" height="78" />
+  <text x="270" y="308" text-anchor="middle" class="box-title">Preflight Guard</text>
+  <text x="270" y="332" text-anchor="middle" class="box-fn">runPreflightGuard() → ALLOW / WARN / BLOCK</text>
+
+  <line class="arrow" x1="270" y1="354" x2="270" y2="384" />
+
+  <rect class="box-warn" x="60" y="386" width="420" height="78" />
+  <text x="270" y="418" text-anchor="middle" class="box-title">Guarded Broadcast</text>
+  <text x="270" y="442" text-anchor="middle" class="box-fn-amber">guardedSend() · refuses BLOCK before signing</text>
+
+  <line class="arrow" x1="270" y1="464" x2="270" y2="494" />
+
+  <rect class="box" x="60" y="496" width="420" height="78" />
+  <text x="270" y="528" text-anchor="middle" class="box-title">Post-Inclusion Fee Attribution</text>
+  <text x="270" y="552" text-anchor="middle" class="box-fn">attributeTransactionFee() · CONFIRMED..UNRESOLVED</text>
+
+  <line class="arrow" x1="270" y1="574" x2="270" y2="604" />
+
+  <rect class="box" x="60" y="606" width="420" height="78" />
+  <text x="270" y="638" text-anchor="middle" class="box-title">Financial Reconciliation &amp; Reporting</text>
+  <text x="270" y="662" text-anchor="middle" class="box-fn">sponsor + sender + unresolved = total gas</text>
+
+  <!-- Parallel Independent Components -->
+  <text x="580" y="152" class="section-label-green">INDEPENDENT READ-ONLY &amp; OFFLINE MODULES</text>
+
+  <rect class="box-side" x="580" y="170" width="760" height="145" />
+  <text x="612" y="208" class="box-title">Historical Evidence Verifier (Keyless)</text>
+  <text x="612" y="236" class="box-fn-green">verifyHistoricalProof() · CLI: npm run verify-historical [-- --offline]</text>
+  <text x="612" y="264" class="sub">• Replays 6 confirmed v1.1.0 Atlantic transactions (A1, A2, B1, B2, B3, B4)</text>
+  <text x="612" y="292" class="sub">• Decodes ReferenceApp calldata, pins N−1 / N blocks, checks exact wei totals</text>
+
+  <rect class="box-side" x="580" y="345" width="760" height="145" />
+  <text x="612" y="383" class="box-title">Sponsor Pool &amp; Water-Level Monitor (Read-Only)</text>
+  <text x="612" y="411" class="box-fn-green">snapshotSponsorPools() · CLI: npm run monitor</text>
+  <text x="612" y="439" class="sub">• Reads SponsorRegistry (0x4100…0001) vault balances &amp; water-level floor</text>
+  <text x="612" y="467" class="sub">• Flags paused vaults, low-margin reserves, and maxGasPrice constraints</text>
+
+  <rect class="box-side" x="580" y="520" width="760" height="164" />
+  <text x="612" y="558" class="box-title">CLI, Judge Demo &amp; Evidence Integrity</text>
+  <text x="612" y="586" class="box-fn-green">pharos-sponsor-guard · judge-demo · replay-proof · secret-scan</text>
+  <text x="612" y="614" class="sub">• Explicit exit codes: 0 PASS · 1 FAIL · 2 INCONCLUSIVE · 3 ERROR</text>
+  <text x="612" y="642" class="sub">• SHA-256 preservation checks over immutable v1.1.0 evidence files</text>
+  <text x="612" y="668" class="sub">• Zero private keys required for offline or read-only evaluation</text>
+
+  <text x="60" y="732" class="footer">Pharos Atlantic Testnet (Chain ID 688689) · ChallengeSponsor · SponsorRegistry · ReferenceApp</text>
+</svg>

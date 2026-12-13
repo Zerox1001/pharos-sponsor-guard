@@ -157,7 +157,7 @@ describe("Historical verification", () => {
     const result = await readOut(root);
     expect(result.evidenceProducer.commit).toBe(PRODUCER_COMMIT);
     expect(result.evidenceProducer.release).toBe("v1.1.0");
-    expect(result.verifier.release).toBe("v1.1.9");
+    expect(result.verifier.release).toBe("v1.1.10");
     expect(result.manifestSha256).toBe("ee0349dc99d5295d115df442e5c854b3f8e860e1bb7155f7c89d9a4ade647248");
     // Expectations come from the immutable v1.1.0 files only.
     expect(result.sources).toEqual(PROTECTED_HISTORICAL_PATHS);
@@ -208,6 +208,8 @@ describe("Historical verification", () => {
       gasExpenditureWei: "189463000000000",
       sponsorPaidWei: "102765000000000",
       senderPaidWei: "86698000000000",
+      unresolvedFeeWei: "0",
+      attributionComplete: true,
       quotaConsumedWei: "990000000000000",
     });
     const sum = (ids: string[]) =>
@@ -299,7 +301,14 @@ describe("Historical verification", () => {
     expect(result.availability.receipts).toEqual({ available: 5, total: 6 });
     // A missing fee is not zero: every total it belongs to is unknown, rather than shrinking.
     expect(result.finance.transactions.find((t) => t.id === b2.id)?.feeWei).toBeNull();
-    expect(result.finance.totals).toEqual({ gasExpenditureWei: null, sponsorPaidWei: null, senderPaidWei: null, quotaConsumedWei: null });
+    expect(result.finance.totals).toEqual({
+      gasExpenditureWei: null,
+      sponsorPaidWei: null,
+      senderPaidWei: null,
+      unresolvedFeeWei: null,
+      attributionComplete: false,
+      quotaConsumedWei: null,
+    });
     for (const id of ["total_gas_expenditure_wei", "sponsor_paid_wei", "sender_paid_wei", "quota_consumed_wei"]) {
       expect(result.finance.assertions.find((a) => a.id === id)?.status, id).toBe("INCONCLUSIVE");
     }
@@ -345,5 +354,180 @@ describe("Historical verification", () => {
     for (const entry of parseChecksums(await readFile(join(ROOT, "evidence/checksums.sha256"), "utf8"))) {
       expect(await sha256Normalized(join(ROOT, entry.path)), entry.path).toBe(entry.sha256);
     }
+  });
+
+  // ── v1.1.10 targeted regression tests (V119-01, V119-05, V119-03) ────────
+
+  it("V119-01: tracks unresolvedFeeWei, enforces total == sponsor + sender + unresolved, and suppresses vault residual & account fee total on unresolved bearer", async () => {
+    const root = await makeRoot();
+    const path = join(root, "evidence/chain-evidence.json");
+    const fixture = JSON.parse(await readFile(path, "utf8"));
+    // Remove B2's QuotaReserved log AND B2's N-1/N balance/quota/vault reads so B2 becomes SPONSORED_UNRESOLVED
+    const b2Block = 34314883;
+    const b2Prev = b2Block - 1;
+    fixture.calls = fixture.calls.map(
+      (c: { action: string; params?: Record<string, unknown> | null; result?: Record<string, unknown>; error?: string }) => {
+        if (
+          c.action === "request" &&
+          c.params?.method === "eth_getTransactionReceipt" &&
+          Array.isArray(c.params.params) &&
+          c.params.params[0] === HASH.B2 &&
+          c.result
+        ) {
+          return { ...c, result: { ...c.result, logs: [] } };
+        }
+        const bn = JSON.stringify(c.params?.blockNumber ?? "");
+        const isB2Block = bn.includes(String(b2Block)) || bn.includes(String(b2Prev));
+        if (isB2Block && (c.action === "getBalance" || c.action === "readContract")) {
+          const { result: _r, ...rest } = c;
+          return { ...rest, error: "historical state pruned" };
+        }
+        return c;
+      },
+    );
+    await writeFile(path, JSON.stringify(fixture));
+    const sums = await readFile(join(root, "evidence/checksums.sha256"), "utf8");
+    const hashed = await sha256Normalized(path);
+    await writeFile(
+      join(root, "evidence/checksums.sha256"),
+      sums.replace(/^([0-9a-f]{64})(\s+)evidence\/chain-evidence\.json/m, `${hashed}$2evidence/chain-evidence.json`),
+    );
+
+    const exit = await run(root);
+    expect(exit).toBe(HISTORICAL_EXIT.FAIL);
+    const result = await readOut(root);
+    const b2 = caseOf(result, "B2");
+    expect(b2.attribution?.feeBearer).toBe("UNRESOLVED");
+
+    const { totals, sponsorVaultWindow, accounts } = result.finance;
+    expect(totals.attributionComplete).toBe(false);
+    expect(totals.unresolvedFeeWei).toBe("34233000000000");
+    // Exact accounting identity: sponsorPaid + senderPaid + unresolved === gasExpenditure
+    expect(
+      BigInt(totals.sponsorPaidWei!) +
+        BigInt(totals.senderPaidWei!) +
+        BigInt(totals.unresolvedFeeWei!),
+    ).toBe(BigInt(totals.gasExpenditureWei!));
+    expect(
+      result.finance.assertions.find((a) => a.id === "financial_totals_balance")?.status,
+    ).toBe("PASS");
+    expect(
+      result.finance.assertions.find((a) => a.id === "unresolved_fee_wei")?.status,
+    ).toBe("FAIL");
+
+    // Vault residual must NOT be computed when attribution is incomplete
+    expect(sponsorVaultWindow.residualWei).toBeNull();
+    expect(sponsorVaultWindow.residualAttribution).toBe("NOT_COMPUTED");
+    expect(sponsorVaultWindow.unresolvedFeeWei).toBe("34233000000000");
+
+    // Account A has an unresolved tx => feesPaidWei must be "unavailable", never 0 or partial
+    const accA = accounts.find((a) => a.key === "A")!;
+    expect(accA.feesPaidWei).toBe("unavailable");
+    expect(accA.unresolvedFeeWei).toBe("34233000000000");
+    expect(accA.balanceReconciles).toBeNull();
+  });
+
+  it("V119-05: separates expectedReservationWei from observedReservationWei and returns null ratio when observed reservation is missing", async () => {
+    const root = await makeRoot();
+    const path = join(root, "evidence/chain-evidence.json");
+    const fixture = JSON.parse(await readFile(path, "utf8"));
+    // Strip QuotaReserved log from B1 receipt so observedReservationWei is null while expectedReservationWei stays 330000000000000
+    fixture.calls = fixture.calls.map(
+      (c: { action: string; params: Record<string, unknown>; result?: Record<string, unknown> }) => {
+        if (
+          c.action === "request" &&
+          c.params.method === "eth_getTransactionReceipt" &&
+          Array.isArray(c.params.params) &&
+          c.params.params[0] === HASH.B1 &&
+          c.result
+        ) {
+          return { ...c, result: { ...c.result, logs: [] } };
+        }
+        return c;
+      },
+    );
+    await writeFile(path, JSON.stringify(fixture));
+    const sums = await readFile(join(root, "evidence/checksums.sha256"), "utf8");
+    const hashed = await sha256Normalized(path);
+    await writeFile(
+      join(root, "evidence/checksums.sha256"),
+      sums.replace(/^([0-9a-f]{64})(\s+)evidence\/chain-evidence\.json/m, `${hashed}$2evidence/chain-evidence.json`),
+    );
+
+    await run(root);
+    const result = await readOut(root);
+    const b1Res = result.finance.reservations.find((r) => r.id.includes("B1"))!;
+    expect(b1Res.expectedReservationWei).toBe("330000000000000");
+    expect(b1Res.observedReservationWei).toBeNull();
+    expect(b1Res.reservationMatches).toBeNull();
+    expect(b1Res.reservedPerFee).toBeNull();
+
+    const md = await readFile(join(root, "out.md"), "utf8");
+    expect(md).toContain("Observed reservation (wei)");
+    expect(md).toContain("Expected reservation (wei)");
+    expect(md).toContain("unavailable");
+  });
+
+  it("V119-03: decodes & verifies historical calldata and A1 spoofed payerData, distinguishing contradictory (FAIL) from unavailable (INCONCLUSIVE)", async () => {
+    // 1) Clean replay decodes every operation and verifies A1 spoofed_payer_data
+    const cleanRoot = await makeRoot();
+    expect(await run(cleanRoot)).toBe(HISTORICAL_EXIT.PASS);
+    const clean = await readOut(cleanRoot);
+    expect(caseOf(clean, "A1").decodedOperation).toBe("ReferenceApp.run(1)");
+    expect(caseOf(clean, "A2").decodedOperation).toBe("ReferenceApp.run(1)");
+    expect(caseOf(clean, "B1").decodedOperation).toBe("ReferenceApp.run(1)");
+    expect(caseOf(clean, "B2").decodedOperation).toBe("ReferenceApp.run(0)");
+    expect(caseOf(clean, "B3").decodedOperation).toContain("ChallengeSponsor.willPay(sender=");
+    expect(caseOf(clean, "B4").decodedOperation).toBe("ReferenceApp.run(1)");
+    expect(caseOf(clean, "A1").assertions.find((a) => a.id === "spoofed_payer_data")?.status).toBe("PASS");
+
+    // 2) Contradictory calldata in B2 (run(1) instead of run(0)) -> FAIL; missing payerData in A1 -> INCONCLUSIVE
+    const modRoot = await makeRoot();
+    const path = join(modRoot, "evidence/chain-evidence.json");
+    const fixture = JSON.parse(await readFile(path, "utf8"));
+    fixture.calls = fixture.calls.map(
+      (c: { action: string; params: Record<string, unknown>; result?: Record<string, unknown> }) => {
+        if (
+          c.action === "request" &&
+          c.params.method === "eth_getTransactionByHash" &&
+          Array.isArray(c.params.params) &&
+          c.result
+        ) {
+          if (c.params.params[0] === HASH.B2) {
+            return {
+              ...c,
+              result: {
+                ...c.result,
+                input:
+                  "0xa444f5e90000000000000000000000000000000000000000000000000000000000000001",
+              },
+            };
+          }
+          if (c.params.params[0] === HASH.A1) {
+            const { payerData: _pd, payer_data: _p2, ...rest } = c.result;
+            return { ...c, result: rest };
+          }
+        }
+        return c;
+      },
+    );
+    await writeFile(path, JSON.stringify(fixture));
+    const sums = await readFile(join(modRoot, "evidence/checksums.sha256"), "utf8");
+    const hashed = await sha256Normalized(path);
+    await writeFile(
+      join(modRoot, "evidence/checksums.sha256"),
+      sums.replace(/^([0-9a-f]{64})(\s+)evidence\/chain-evidence\.json/m, `${hashed}$2evidence/chain-evidence.json`),
+    );
+
+    expect(await run(modRoot)).toBe(HISTORICAL_EXIT.FAIL);
+    const mod = await readOut(modRoot);
+    expect(caseOf(mod, "B2").assertions.find((a) => a.id === "call_operation")).toMatchObject({
+      status: "FAIL",
+      expected: "ReferenceApp.run(0)",
+      observed: "ReferenceApp.run(1)",
+    });
+    expect(caseOf(mod, "A1").assertions.find((a) => a.id === "spoofed_payer_data")?.status).toBe(
+      "INCONCLUSIVE",
+    );
   });
 });

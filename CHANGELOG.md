@@ -3,6 +3,19 @@
 All notable changes are documented here. This project follows the Atlantic
 testnet v0.19.0 sponsored-transaction (type 0x53) specification conventions.
 
+## [1.1.10] — 13 Dec 2026
+
+**Release title: Financial Reconciliation & Evidence Precision.**
+
+Narrow correctness patch on top of `v1.1.9` (`f1143b850a90e7d1ead75d97a4d3059250c7f836`). Broadcasts no transactions, consumes zero quota, and leaves all protected `v1.1.0` historical evidence files (`SUBMISSION_PROOF.md`, `reports/verification-report.*`, `evidence/historical-manifest.json`, `evidence/chain-evidence.json`) byte-for-byte identical.
+
+### Fixed
+
+- **V119-01 — Financial reconciliation:** Added `unresolvedFeeWei` and `attributionComplete` to `FinancialReconciliation.totals` with mandatory `financial_totals_balance` (`sponsorPaid + senderPaid + unresolved === gasExpenditure`) and `unresolved_fee_wei` assertions; propagated unresolved liability into `sponsorVaultWindow` (suppressing residual when attribution is incomplete) and account-level reconciliation (never representing uncertain liability as zero).
+- **V119-05 — Observed reservation precision:** Separated `expectedReservationWei` from `observedReservationWei` and `observedQuotaConsumptionWei` in `FinancialReconciliation.reservations`, computing `reservedPerFee` strictly from observed reservation evidence (returning `null` when missing or fee is zero) across JSON, Markdown, and CLI outputs.
+- **V119-03 — Historical transaction semantics:** Decoded and verified `ReferenceApp.run(uint256)` and `ChallengeSponsor.willPay(PaymentContext)` calldata (`call_operation`) plus A1's spoofed `payerData` (`spoofed_payer_data`) in `verifyCase`, distinguishing unavailable (`INCONCLUSIVE`) from contradictory (`FAIL`) evidence.
+- **Targeted regression tests:** Added regression tests in `tests/historical-replay.test.ts` covering V119-01, V119-05, and V119-03.
+
 ## [1.1.9] — 12 Dec 2026
 
 **Release title: Attribution Integrity & Reproducible Historical Verification.**

@@ -1,0 +1,33 @@
+{
+  "package": "pharos-sponsor-guard",
+  "version": "1.1.10",
+  "baseline": "v1.1.9 (f1143b850a90e7d1ead75d97a4d3059250c7f836)",
+  "historicalEvidenceProducer": "v1.1.0 (8335bf3fcc800bee802396c7a9c4c5b7b8acef6f)",
+  "validatedAt": "2026-12-13",
+  "nodeVersion": "v26.14.0",
+  "npmVersion": "11.21.3",
+  "commands": [
+    { "command": "npm ci", "exitCode": 0, "durationMs": 24370 },
+    { "command": "npm run typecheck", "exitCode": 0, "durationMs": 14091 },
+    { "command": "npm test", "exitCode": 0, "durationMs": 42696 },
+    { "command": "npm run build", "exitCode": 0, "durationMs": 7763 },
+    { "command": "npm run coverage", "exitCode": 0, "durationMs": 43168 },
+    { "command": "npm run judge-demo", "exitCode": 0, "durationMs": 1748 },
+    { "command": "npm run verify-historical -- --offline", "exitCode": 0, "durationMs": 1662 },
+    { "command": "npm run verify-historical", "exitCode": 0, "durationMs": 41482 },
+    { "command": "npm run replay-proof", "exitCode": 0, "durationMs": 26571 },
+    { "command": "npm run verify -- --dry-run", "exitCode": 0, "durationMs": 31678 },
+    { "command": "npm run secret-scan", "exitCode": 0, "durationMs": 1874 },
+    { "command": "npm audit", "exitCode": 0, "durationMs": 1625 },
+    { "command": "npm pack --dry-run", "exitCode": 0, "durationMs": 1439 }
+  ],
+  "tests": { "passed": 151, "failed": 0, "files": 6 },
+  "coverage": {
+    "statements": 86.01,
+    "branches": 78.35,
+    "functions": 87.21,
+    "lines": 86.35
+  },
+  "protectedChecksumsPreserved": 5,
+  "liveTransactionsBroadcast": 0
+}

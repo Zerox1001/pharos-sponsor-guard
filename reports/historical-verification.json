@@ -1,9 +1,9 @@
 {
   "schema": "pharos-sponsor-guard/historical-verification/v1",
-  "generatedAt": "2026-12-12T17:21:32.275Z",
+  "generatedAt": "2026-12-13T13:22:44.921Z",
   "mode": "READ_ONLY",
   "verifier": {
-    "release": "v1.1.9"
+    "release": "v1.1.10"
   },
   "evidenceProducer": {
     "release": "v1.1.0",
@@ -89,6 +89,22 @@
           "label": "Transaction and receipt are known to the queried node",
           "mandatory": true,
           "status": "PASS"
+        },
+        {
+          "id": "call_operation",
+          "label": "Decoded application operation (calldata)",
+          "mandatory": true,
+          "status": "PASS",
+          "expected": "ReferenceApp.run(1)",
+          "observed": "ReferenceApp.run(1)"
+        },
+        {
+          "id": "spoofed_payer_data",
+          "label": "Spoofed payerData encodes Account A (0x6b176265Ad5e7c71e1F5cA777AeCDF1402D8a8Bf)",
+          "mandatory": true,
+          "status": "PASS",
+          "expected": "0x0000000000000000000000006b176265ad5e7c71e1f5ca777aecdf1402d8a8bf",
+          "observed": "0x0000000000000000000000006b176265ad5e7c71e1f5ca777aecdf1402d8a8bf"
         },
         {
           "id": "tx_hash",
@@ -252,7 +268,7 @@
           "id": "trace_availability",
           "label": "Execution-time sponsor trace: UNAVAILABLE",
           "mandatory": false,
-          "status": "INCONCLUSIVE",
+          "status": "NOT_EXECUTED",
           "note": "HTTP 403 · code -32012 · Method \"debug_traceTransaction\" is not available on this public endpoint. Not a sponsor decision; other evidence is used instead."
         },
         {
@@ -379,6 +395,7 @@
       "traceAvailability": "UNAVAILABLE",
       "blockNumber": "34314836",
       "blockHash": "0xeb25665093bf592f1bcbc0663b796777651baea5581ece5fc289a1f38095e06e",
+      "decodedOperation": "ReferenceApp.run(1)",
       "limitations": [
         "debug_trace: HTTP 403 · code -32012 · Method \"debug_traceTransaction\" is not available on this public endpoint. Not a sponsor decision; other evidence is used instead."
       ]
@@ -397,6 +414,14 @@
           "label": "Transaction and receipt are known to the queried node",
           "mandatory": true,
           "status": "PASS"
+        },
+        {
+          "id": "call_operation",
+          "label": "Decoded application operation (calldata)",
+          "mandatory": true,
+          "status": "PASS",
+          "expected": "ReferenceApp.run(1)",
+          "observed": "ReferenceApp.run(1)"
         },
         {
           "id": "tx_hash",
@@ -560,7 +585,7 @@
           "id": "trace_availability",
           "label": "Execution-time sponsor trace: UNAVAILABLE",
           "mandatory": false,
-          "status": "INCONCLUSIVE",
+          "status": "NOT_EXECUTED",
           "note": "HTTP 403 · code -32012 · Method \"debug_traceTransaction\" is not available on this public endpoint. Not a sponsor decision; other evidence is used instead."
         },
         {
@@ -679,6 +704,7 @@
       "traceAvailability": "UNAVAILABLE",
       "blockNumber": "34314854",
       "blockHash": "0x9bb69cf51955d57ce46be6be362105ab234f32d8cf8d9c17e621a3ce18f0a23c",
+      "decodedOperation": "ReferenceApp.run(1)",
       "limitations": [
         "debug_trace: HTTP 403 · code -32012 · Method \"debug_traceTransaction\" is not available on this public endpoint. Not a sponsor decision; other evidence is used instead."
       ]
@@ -697,6 +723,14 @@
           "label": "Transaction and receipt are known to the queried node",
           "mandatory": true,
           "status": "PASS"
+        },
+        {
+          "id": "call_operation",
+          "label": "Decoded application operation (calldata)",
+          "mandatory": true,
+          "status": "PASS",
+          "expected": "ReferenceApp.run(1)",
+          "observed": "ReferenceApp.run(1)"
         },
         {
           "id": "tx_hash",
@@ -874,12 +908,6 @@
           "observed": "-34266000000000"
         },
         {
-          "id": "trace_availability",
-          "label": "Execution-time sponsor trace: NOT_APPLICABLE",
-          "mandatory": false,
-          "status": "INCONCLUSIVE"
-        },
-        {
           "id": "evidence_confidence",
           "label": "Evidence confidence: CONFIRMED",
           "mandatory": false,
@@ -988,6 +1016,7 @@
       "traceAvailability": "NOT_APPLICABLE",
       "blockNumber": "34314872",
       "blockHash": "0xf3619cd5d26f5153de5077904ee303479de17d8654ad2c5c38021d1aaf80b97f",
+      "decodedOperation": "ReferenceApp.run(1)",
       "limitations": []
     },
     {
@@ -1004,6 +1033,14 @@
           "label": "Transaction and receipt are known to the queried node",
           "mandatory": true,
           "status": "PASS"
+        },
+        {
+          "id": "call_operation",
+          "label": "Decoded application operation (calldata)",
+          "mandatory": true,
+          "status": "PASS",
+          "expected": "ReferenceApp.run(0)",
+          "observed": "ReferenceApp.run(0)"
         },
         {
           "id": "tx_hash",
@@ -1184,7 +1221,7 @@
           "id": "trace_availability",
           "label": "Execution-time sponsor trace: UNAVAILABLE",
           "mandatory": false,
-          "status": "INCONCLUSIVE",
+          "status": "NOT_EXECUTED",
           "note": "HTTP 403 · code -32012 · Method \"debug_traceTransaction\" is not available on this public endpoint. Not a sponsor decision; other evidence is used instead."
         },
         {
@@ -1306,6 +1343,7 @@
       "traceAvailability": "UNAVAILABLE",
       "blockNumber": "34314883",
       "blockHash": "0x9ec5e391435c15cc0c70735eae91115aae3ac642402748eaaaec12c2c44ed46f",
+      "decodedOperation": "ReferenceApp.run(0)",
       "limitations": [
         "debug_trace: HTTP 403 · code -32012 · Method \"debug_traceTransaction\" is not available on this public endpoint. Not a sponsor decision; other evidence is used instead."
       ]
@@ -1324,6 +1362,14 @@
           "label": "Transaction and receipt are known to the queried node",
           "mandatory": true,
           "status": "PASS"
+        },
+        {
+          "id": "call_operation",
+          "label": "Decoded application operation (calldata)",
+          "mandatory": true,
+          "status": "PASS",
+          "expected": "ChallengeSponsor.willPay(sender=0x6b176265ad5e7c71e1f5ca777aecdf1402d8a8bf)",
+          "observed": "ChallengeSponsor.willPay(sender=0x6b176265ad5e7c71e1f5ca777aecdf1402d8a8bf)"
         },
         {
           "id": "tx_hash",
@@ -1438,12 +1484,6 @@
           "observed": "-30319000000000"
         },
         {
-          "id": "trace_availability",
-          "label": "Execution-time sponsor trace: NOT_APPLICABLE",
-          "mandatory": false,
-          "status": "INCONCLUSIVE"
-        },
-        {
           "id": "evidence_confidence",
           "label": "Evidence confidence: CONFIRMED",
           "mandatory": false,
@@ -1520,6 +1560,7 @@
       "traceAvailability": "NOT_APPLICABLE",
       "blockNumber": "34314897",
       "blockHash": "0xf09376fb227f50edb0549fde52f34c59330ef75c6452a294b543abefeacf8192",
+      "decodedOperation": "ChallengeSponsor.willPay(sender=0x6b176265ad5e7c71e1f5ca777aecdf1402d8a8bf)",
       "limitations": []
     },
     {
@@ -1536,6 +1577,14 @@
           "label": "Transaction and receipt are known to the queried node",
           "mandatory": true,
           "status": "PASS"
+        },
+        {
+          "id": "call_operation",
+          "label": "Decoded application operation (calldata)",
+          "mandatory": true,
+          "status": "PASS",
+          "expected": "ReferenceApp.run(1)",
+          "observed": "ReferenceApp.run(1)"
         },
         {
           "id": "tx_hash",
@@ -1713,12 +1762,6 @@
           "observed": "-34266000000000"
         },
         {
-          "id": "trace_availability",
-          "label": "Execution-time sponsor trace: NOT_APPLICABLE",
-          "mandatory": false,
-          "status": "INCONCLUSIVE"
-        },
-        {
           "id": "evidence_confidence",
           "label": "Evidence confidence: CONFIRMED",
           "mandatory": false,
@@ -1827,6 +1870,7 @@
       "traceAvailability": "NOT_APPLICABLE",
       "blockNumber": "34314907",
       "blockHash": "0x26000b6716781a889e317277e4bd21fb7996d117dcfffc1ed61391a2fe96cd26",
+      "decodedOperation": "ReferenceApp.run(1)",
       "limitations": []
     }
   ],
@@ -1901,13 +1945,13 @@
   "window": {
     "reportInitialBlock": {
       "number": "34314822",
-      "hash": "0x0bbddd73792a4ad257c5f544f86384040e53335cf3f0e579df34a47ac51e8047",
+      "blockHash": "0x0bbddd73792a4ad257c5f544f86384040e53335cf3f0e579df34a47ac51e8047",
       "timestamp": "1796902701",
       "baseFeePerGas": "1000000000"
     },
     "reportFinalBlock": {
       "number": "34314911",
-      "hash": "0xb5be5cbf6508b7326cc0ec6756078b6ab888e1df3c53aa4a4d06eb2b2f315d87",
+      "blockHash": "0xb5be5cbf6508b7326cc0ec6756078b6ab888e1df3c53aa4a4d06eb2b2f315d87",
       "timestamp": "1796902770",
       "baseFeePerGas": "1000000000"
     },
@@ -1919,7 +1963,7 @@
         "initial": {
           "block": {
             "number": "34314826",
-            "hash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
+            "blockHash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
             "timestamp": "1796902704",
             "baseFeePerGas": "1000000000"
           },
@@ -1927,7 +1971,7 @@
             "value": 9,
             "block": {
               "number": "34314826",
-              "hash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
+              "blockHash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
               "timestamp": "1796902704",
               "baseFeePerGas": "1000000000"
             },
@@ -1937,7 +1981,7 @@
             "value": "19863564000000000",
             "block": {
               "number": "34314826",
-              "hash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
+              "blockHash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
               "timestamp": "1796902704",
               "baseFeePerGas": "1000000000"
             },
@@ -1947,7 +1991,7 @@
             "value": "18680000000000000",
             "block": {
               "number": "34314826",
-              "hash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
+              "blockHash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
               "timestamp": "1796902704",
               "baseFeePerGas": "1000000000"
             },
@@ -1957,7 +2001,7 @@
         "final": {
           "block": {
             "number": "34314914",
-            "hash": "0xd5904b1c31817254e95851164555ff3c69ff5974c59453f8664ead47776509c0",
+            "blockHash": "0xd5904b1c31817254e95851164555ff3c69ff5974c59453f8664ead47776509c0",
             "timestamp": "1796902772",
             "baseFeePerGas": "1000000000"
           },
@@ -1965,7 +2009,7 @@
             "value": 13,
             "block": {
               "number": "34314914",
-              "hash": "0xd5904b1c31817254e95851164555ff3c69ff5974c59453f8664ead47776509c0",
+              "blockHash": "0xd5904b1c31817254e95851164555ff3c69ff5974c59453f8664ead47776509c0",
               "timestamp": "1796902772",
               "baseFeePerGas": "1000000000"
             },
@@ -1975,7 +2019,7 @@
             "value": "19805846000000000",
             "block": {
               "number": "34314914",
-              "hash": "0xd5904b1c31817254e95851164555ff3c69ff5974c59453f8664ead47776509c0",
+              "blockHash": "0xd5904b1c31817254e95851164555ff3c69ff5974c59453f8664ead47776509c0",
               "timestamp": "1796902772",
               "baseFeePerGas": "1000000000"
             },
@@ -1985,7 +2029,7 @@
             "value": "18020000000000000",
             "block": {
               "number": "34314914",
-              "hash": "0xd5904b1c31817254e95851164555ff3c69ff5974c59453f8664ead47776509c0",
+              "blockHash": "0xd5904b1c31817254e95851164555ff3c69ff5974c59453f8664ead47776509c0",
               "timestamp": "1796902772",
               "baseFeePerGas": "1000000000"
             },
@@ -2000,7 +2044,7 @@
         "initial": {
           "block": {
             "number": "34314826",
-            "hash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
+            "blockHash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
             "timestamp": "1796902704",
             "baseFeePerGas": "1000000000"
           },
@@ -2008,7 +2052,7 @@
             "value": 3,
             "block": {
               "number": "34314826",
-              "hash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
+              "blockHash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
               "timestamp": "1796902704",
               "baseFeePerGas": "1000000000"
             },
@@ -2018,7 +2062,7 @@
             "value": "19979000000000000",
             "block": {
               "number": "34314826",
-              "hash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
+              "blockHash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
               "timestamp": "1796902704",
               "baseFeePerGas": "1000000000"
             },
@@ -2028,7 +2072,7 @@
             "value": "9340000000000000",
             "block": {
               "number": "34314826",
-              "hash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
+              "blockHash": "0x709a97b9dd74b743ca4fb82c1c69b7de3ec46c9741564a8a6fab3cdeffaf7424",
               "timestamp": "1796902704",
               "baseFeePerGas": "1000000000"
             },
@@ -2038,7 +2082,7 @@
         "final": {
           "block": {
             "number": "34314915",
-            "hash": "0xcf59dcee8f6cd172b66ae28056604ca451e1c44fa8ffa5c8b266773035310ca6",
+            "blockHash": "0xcf59dcee8f6cd172b66ae28056604ca451e1c44fa8ffa5c8b266773035310ca6",
             "timestamp": "1796902773",
             "baseFeePerGas": "1000000000"
           },
@@ -2046,7 +2090,7 @@
             "value": 4,
             "block": {
               "number": "34314915",
-              "hash": "0xcf59dcee8f6cd172b66ae28056604ca451e1c44fa8ffa5c8b266773035310ca6",
+              "blockHash": "0xcf59dcee8f6cd172b66ae28056604ca451e1c44fa8ffa5c8b266773035310ca6",
               "timestamp": "1796902773",
               "baseFeePerGas": "1000000000"
             },
@@ -2056,7 +2100,7 @@
             "value": "19979000000000000",
             "block": {
               "number": "34314915",
-              "hash": "0xcf59dcee8f6cd172b66ae28056604ca451e1c44fa8ffa5c8b266773035310ca6",
+              "blockHash": "0xcf59dcee8f6cd172b66ae28056604ca451e1c44fa8ffa5c8b266773035310ca6",
               "timestamp": "1796902773",
               "baseFeePerGas": "1000000000"
             },
@@ -2066,7 +2110,7 @@
             "value": "9010000000000000",
             "block": {
               "number": "34314915",
-              "hash": "0xcf59dcee8f6cd172b66ae28056604ca451e1c44fa8ffa5c8b266773035310ca6",
+              "blockHash": "0xcf59dcee8f6cd172b66ae28056604ca451e1c44fa8ffa5c8b266773035310ca6",
               "timestamp": "1796902773",
               "baseFeePerGas": "1000000000"
             },
@@ -2081,7 +2125,7 @@
         "initial": {
           "block": {
             "number": "34314827",
-            "hash": "0xcd36ba8992081ac4e69766d2a8993cd4f756d3355218386977478a2c776ce8dc",
+            "blockHash": "0xcd36ba8992081ac4e69766d2a8993cd4f756d3355218386977478a2c776ce8dc",
             "timestamp": "1796902705",
             "baseFeePerGas": "1000000000"
           },
@@ -2089,7 +2133,7 @@
             "value": 3,
             "block": {
               "number": "34314827",
-              "hash": "0xcd36ba8992081ac4e69766d2a8993cd4f756d3355218386977478a2c776ce8dc",
+              "blockHash": "0xcd36ba8992081ac4e69766d2a8993cd4f756d3355218386977478a2c776ce8dc",
               "timestamp": "1796902705",
               "baseFeePerGas": "1000000000"
             },
@@ -2099,7 +2143,7 @@
             "value": "19921040000000000",
             "block": {
               "number": "34314827",
-              "hash": "0xcd36ba8992081ac4e69766d2a8993cd4f756d3355218386977478a2c776ce8dc",
+              "blockHash": "0xcd36ba8992081ac4e69766d2a8993cd4f756d3355218386977478a2c776ce8dc",
               "timestamp": "1796902705",
               "baseFeePerGas": "1000000000"
             },
@@ -2109,7 +2153,7 @@
             "value": "0",
             "block": {
               "number": "34314827",
-              "hash": "0xcd36ba8992081ac4e69766d2a8993cd4f756d3355218386977478a2c776ce8dc",
+              "blockHash": "0xcd36ba8992081ac4e69766d2a8993cd4f756d3355218386977478a2c776ce8dc",
               "timestamp": "1796902705",
               "baseFeePerGas": "1000000000"
             },
@@ -2119,7 +2163,7 @@
         "final": {
           "block": {
             "number": "34314916",
-            "hash": "0x8ccd464d6a09719003cd89f836eba5fe56551f9175b29d3d8632644c049bfebc",
+            "blockHash": "0x8ccd464d6a09719003cd89f836eba5fe56551f9175b29d3d8632644c049bfebc",
             "timestamp": "1796902774",
             "baseFeePerGas": "1000000000"
           },
@@ -2127,7 +2171,7 @@
             "value": 4,
             "block": {
               "number": "34314916",
-              "hash": "0x8ccd464d6a09719003cd89f836eba5fe56551f9175b29d3d8632644c049bfebc",
+              "blockHash": "0x8ccd464d6a09719003cd89f836eba5fe56551f9175b29d3d8632644c049bfebc",
               "timestamp": "1796902774",
               "baseFeePerGas": "1000000000"
             },
@@ -2137,7 +2181,7 @@
             "value": "19892060000000000",
             "block": {
               "number": "34314916",
-              "hash": "0x8ccd464d6a09719003cd89f836eba5fe56551f9175b29d3d8632644c049bfebc",
+              "blockHash": "0x8ccd464d6a09719003cd89f836eba5fe56551f9175b29d3d8632644c049bfebc",
               "timestamp": "1796902774",
               "baseFeePerGas": "1000000000"
             },
@@ -2147,7 +2191,7 @@
             "value": "0",
             "block": {
               "number": "34314916",
-              "hash": "0x8ccd464d6a09719003cd89f836eba5fe56551f9175b29d3d8632644c049bfebc",
+              "blockHash": "0x8ccd464d6a09719003cd89f836eba5fe56551f9175b29d3d8632644c049bfebc",
               "timestamp": "1796902774",
               "baseFeePerGas": "1000000000"
             },
@@ -2162,7 +2206,7 @@
         "value": "409997739335000000000",
         "block": {
           "number": "34314823",
-          "hash": "0x3ae3fd1f03fe706e602454b7e9ef99c051f2c0f9022626afbee1aa2559146e8d",
+          "blockHash": "0x3ae3fd1f03fe706e602454b7e9ef99c051f2c0f9022626afbee1aa2559146e8d",
           "timestamp": "1796902702",
           "baseFeePerGas": "1000000000"
         },
@@ -2172,7 +2216,7 @@
         "value": "409997533838000000000",
         "block": {
           "number": "34314911",
-          "hash": "0xb5be5cbf6508b7326cc0ec6756078b6ab888e1df3c53aa4a4d06eb2b2f315d87",
+          "blockHash": "0xb5be5cbf6508b7326cc0ec6756078b6ab888e1df3c53aa4a4d06eb2b2f315d87",
           "timestamp": "1796902770",
           "baseFeePerGas": "1000000000"
         },
@@ -2223,13 +2267,19 @@
       "gasExpenditureWei": "189463000000000",
       "sponsorPaidWei": "102765000000000",
       "senderPaidWei": "86698000000000",
+      "unresolvedFeeWei": "0",
+      "attributionComplete": true,
       "quotaConsumedWei": "990000000000000"
     },
     "reservations": [
       {
         "id": "B1_SPONSORED_SUCCESS",
         "feeWei": "34266000000000",
+        "expectedReservationWei": "330000000000000",
+        "observedReservationWei": "330000000000000",
+        "observedQuotaConsumptionWei": "330000000000000",
         "quotaReservedWei": "330000000000000",
+        "reservationMatches": true,
         "gasLimit": "150000",
         "maxFeePerGasWei": "2200000000",
         "reservationProductWei": "330000000000000",
@@ -2238,7 +2288,11 @@
       {
         "id": "B2_APP_REVERT_ATTRIBUTION",
         "feeWei": "34233000000000",
+        "expectedReservationWei": "330000000000000",
+        "observedReservationWei": "330000000000000",
+        "observedQuotaConsumptionWei": "330000000000000",
         "quotaReservedWei": "330000000000000",
+        "reservationMatches": true,
         "gasLimit": "150000",
         "maxFeePerGasWei": "2200000000",
         "reservationProductWei": "330000000000000",
@@ -2247,7 +2301,11 @@
       {
         "id": "B4_ACCOUNT_B_CONTROL",
         "feeWei": "34266000000000",
+        "expectedReservationWei": "330000000000000",
+        "observedReservationWei": "330000000000000",
+        "observedQuotaConsumptionWei": "330000000000000",
         "quotaReservedWei": "330000000000000",
+        "reservationMatches": true,
         "gasLimit": "150000",
         "maxFeePerGasWei": "2200000000",
         "reservationProductWei": "330000000000000",
@@ -2257,6 +2315,7 @@
     "sponsorVaultWindow": {
       "movementWei": "205497000000000",
       "recordedSponsorPaidFeesWei": "102765000000000",
+      "unresolvedFeeWei": "0",
       "residualWei": "102732000000000",
       "residualAttribution": "UNEXPLAINED",
       "note": "Whole-window movement of a sponsor vault shared with other users, versus the fees of the sponsor-paid transactions recorded here. The residual is not attributed to this project or to anyone else: the evidence does not say which transactions caused it."
@@ -2270,6 +2329,7 @@
         "recordedTxsSent": 4,
         "balanceChangeWei": "57718000000000",
         "feesPaidWei": "57718000000000",
+        "unresolvedFeeWei": "0",
         "balanceReconciles": true,
         "budgetChangeWei": "660000000000000",
         "quotaConsumedWei": "660000000000000",
@@ -2283,6 +2343,7 @@
         "recordedTxsSent": 1,
         "balanceChangeWei": "0",
         "feesPaidWei": "0",
+        "unresolvedFeeWei": "0",
         "balanceReconciles": true,
         "budgetChangeWei": "330000000000000",
         "quotaConsumedWei": "330000000000000",
@@ -2296,6 +2357,7 @@
         "recordedTxsSent": 1,
         "balanceChangeWei": "28980000000000",
         "feesPaidWei": "28980000000000",
+        "unresolvedFeeWei": "0",
         "balanceReconciles": true,
         "budgetChangeWei": "0",
         "quotaConsumedWei": "0",
@@ -2508,12 +2570,28 @@
         "observed": "86698000000000"
       },
       {
+        "id": "unresolved_fee_wei",
+        "label": "Unresolved gas fees (wei)",
+        "mandatory": true,
+        "status": "PASS",
+        "expected": "0",
+        "observed": "0"
+      },
+      {
         "id": "quota_consumed_wei",
         "label": "Policy quota consumed by the approved transactions (wei)",
         "mandatory": true,
         "status": "PASS",
         "expected": "990000000000000",
         "observed": "990000000000000"
+      },
+      {
+        "id": "financial_totals_balance",
+        "label": "Total gas expenditure equals sponsor-paid + sender-paid + unresolved fees (wei)",
+        "mandatory": true,
+        "status": "PASS",
+        "expected": "189463000000000",
+        "observed": "189463000000000"
       },
       {
         "id": "account_A_balance_reconciles",
@@ -2577,7 +2655,7 @@
       },
       {
         "id": "reservation_B1_SPONSORED_SUCCESS_formula",
-        "label": "B1_SPONSORED_SUCCESS: reservation equals gasLimit × maxFeePerGas",
+        "label": "B1_SPONSORED_SUCCESS: observed reservation equals gasLimit × maxFeePerGas",
         "mandatory": false,
         "status": "PASS",
         "expected": "330000000000000",
@@ -2585,7 +2663,7 @@
       },
       {
         "id": "reservation_B2_APP_REVERT_ATTRIBUTION_formula",
-        "label": "B2_APP_REVERT_ATTRIBUTION: reservation equals gasLimit × maxFeePerGas",
+        "label": "B2_APP_REVERT_ATTRIBUTION: observed reservation equals gasLimit × maxFeePerGas",
         "mandatory": false,
         "status": "PASS",
         "expected": "330000000000000",
@@ -2593,7 +2671,7 @@
       },
       {
         "id": "reservation_B4_ACCOUNT_B_CONTROL_formula",
-        "label": "B4_ACCOUNT_B_CONTROL: reservation equals gasLimit × maxFeePerGas",
+        "label": "B4_ACCOUNT_B_CONTROL: observed reservation equals gasLimit × maxFeePerGas",
         "mandatory": false,
         "status": "PASS",
         "expected": "330000000000000",

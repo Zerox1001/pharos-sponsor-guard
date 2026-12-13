@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="Pharos Sponsor Guard: A2 Sponsor Decline versus B2 Sponsored Application Revert">
+  <defs>
+    <style>
+      .bg { fill: #0b1120; }
+      .card { fill: #111827; stroke: #1f2937; stroke-width: 2; rx: 14; }
+      .card-left { fill: #111827; stroke: #f59e0b; stroke-width: 2; rx: 14; }
+      .card-right { fill: #111827; stroke: #ef4444; stroke-width: 2; rx: 14; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 46px; font-weight: 700; fill: #f8fafc; }
+      .subtitle { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 22px; fill: #38bdf8; font-weight: 600; }
+      .col-title-left { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 28px; font-weight: 700; fill: #fbbf24; }
+      .col-title-right { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 28px; font-weight: 700; fill: #f87171; }
+      .label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 20px; fill: #94a3b8; }
+      .val { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 22px; font-weight: 600; fill: #f1f5f9; }
+      .val-green { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 22px; font-weight: 700; fill: #34d399; }
+      .val-amber { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 22px; font-weight: 700; fill: #fbbf24; }
+      .val-red { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 22px; font-weight: 700; fill: #f87171; }
+      .val-cyan { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 22px; font-weight: 700; fill: #38bdf8; }
+      .divider { stroke: #1e293b; stroke-width: 1.5; }
+      .badge-left { fill: #451a03; stroke: #f59e0b; stroke-width: 1.5; rx: 8; }
+      .badge-right { fill: #450a0a; stroke: #ef4444; stroke-width: 1.5; rx: 8; }
+      .badge-text-left { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 20px; font-weight: 700; fill: #fde68a; }
+      .badge-text-right { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 20px; font-weight: 700; fill: #fecaca; }
+      .footer { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 17px; fill: #64748b; }
+      .pill { fill: #0f172a; stroke: #38bdf8; stroke-width: 1.5; rx: 10; }
+      .pill-text { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 18px; fill: #7dd3fc; font-weight: 600; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="1600" height="900" />
+
+  <!-- Header -->
+  <text x="80" y="92" class="title">Same receipt status. Different fee payer.</text>
+  <text x="80" y="134" class="subtitle">Pharos Sponsor Guard · Historical Pharos Atlantic Testnet Evidence (Type 0x53)</text>
+
+  <rect class="pill" x="1220" y="64" width="300" height="46" />
+  <text x="1370" y="94" text-anchor="middle" class="pill-text">Receipt Status: 0x0 (Both)</text>
+
+  <!-- Left Column: A2 -->
+  <rect class="card-left" x="80" y="176" width="690" height="590" />
+  <text x="120" y="232" class="col-title-left">A2 — Sponsor Decline</text>
+  <text x="120" y="264" class="label">Account A adds value = 1 wei to ReferenceApp.run(1)</text>
+  <line class="divider" x1="120" y1="286" x2="730" y2="286" />
+
+  <text x="120" y="334" class="label">Receipt status</text>
+  <text x="730" y="334" text-anchor="end" class="val">0x0 (reverted)</text>
+
+  <text x="120" y="388" class="label">Sponsor approval (willPay)</text>
+  <text x="730" y="388" text-anchor="end" class="val-amber">Declined (NonZeroValue)</text>
+
+  <text x="120" y="442" class="label">Sender gas expenditure</text>
+  <text x="730" y="442" text-anchor="end" class="val-amber">0.000027399 PROS</text>
+
+  <text x="120" y="496" class="label">Sponsor gas expenditure</text>
+  <text x="730" y="496" text-anchor="end" class="val-green">0 PROS</text>
+
+  <text x="120" y="550" class="label">Policy quota consumed</text>
+  <text x="730" y="550" text-anchor="end" class="val-green">0 PROS</text>
+
+  <text x="120" y="604" class="label">Attribution confidence</text>
+  <text x="730" y="604" text-anchor="end" class="val-cyan">CORROBORATED</text>
+
+  <text x="120" y="652" class="footer">Tx: 0x78fc0fd4…9d8374c · Block #34314854</text>
+
+  <rect class="badge-left" x="120" y="684" width="610" height="54" />
+  <text x="425" y="718" text-anchor="middle" class="badge-text-left">Result: Sender bears the gas fee · Quota untouched</text>
+
+  <!-- Right Column: B2 -->
+  <rect class="card-right" x="830" y="176" width="690" height="590" />
+  <text x="870" y="232" class="col-title-right">B2 — Sponsored Application Revert</text>
+  <text x="870" y="264" class="label">Account A calls ReferenceApp.run(0) → ZeroInput()</text>
+  <line class="divider" x1="870" y1="286" x2="1480" y2="286" />
+
+  <text x="870" y="334" class="label">Receipt status</text>
+  <text x="1480" y="334" text-anchor="end" class="val">0x0 (reverted)</text>
+
+  <text x="870" y="388" class="label">Sponsor approval (willPay)</text>
+  <text x="1480" y="388" text-anchor="end" class="val-red">Approved (QuotaReserved)</text>
+
+  <text x="870" y="442" class="label">Sender gas expenditure</text>
+  <text x="1480" y="442" text-anchor="end" class="val-green">0 PROS</text>
+
+  <text x="870" y="496" class="label">Sponsor gas expenditure</text>
+  <text x="1480" y="496" text-anchor="end" class="val-red">0.000034233 PROS</text>
+
+  <text x="870" y="550" class="label">Policy quota consumed</text>
+  <text x="1480" y="550" text-anchor="end" class="val-red">0.000330000 PROS (~9.64× fee)</text>
+
+  <text x="870" y="604" class="label">Attribution confidence</text>
+  <text x="1480" y="604" text-anchor="end" class="val-green">CONFIRMED</text>
+
+  <text x="870" y="652" class="footer">Tx: 0xbd4cdb73…3a18f1fc · Block #34314883</text>
+
+  <rect class="badge-right" x="870" y="684" width="610" height="54" />
+  <text x="1175" y="718" text-anchor="middle" class="badge-text-right">Result: Sponsor bears the gas fee + policy quota</text>
+
+  <!-- Footer -->
+  <line class="divider" x1="80" y1="812" x2="1520" y2="812" />
+  <text x="80" y="852" class="footer">Historical Pharos Atlantic Testnet evidence (Chain ID 688689) · Native sponsored transactions (Type 0x53) · Reproducible via npm run verify-historical</text>
+</svg>

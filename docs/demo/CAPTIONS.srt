@@ -1,0 +1,31 @@
+1
+00:00:00,000 --> 00:00:07,000
+Two failed sponsored transactions can return the exact same 0x0 receipt status while charging completely different accounts.
+
+2
+00:00:07,000 --> 00:00:17,000
+Pharos Sponsor Guard is a reusable TypeScript SDK and CLI for native 0x53 sponsored transactions. Here, a valid sponsored call receives an ALLOW decision.
+
+3
+00:00:17,000 --> 00:00:27,000
+When a sponsor would approve a call that is going to revert on-chain, preflight blocks it before broadcast to prevent revert-drain.
+
+4
+00:00:27,000 --> 00:00:42,000
+The historical verifier independently reproduces six confirmed Atlantic Testnet transactions—two quota boundaries and a separate Account B control—with no private keys.
+
+5
+00:00:42,000 --> 00:00:55,000
+In this comparison, the sponsor-declined transaction A2 charged Account A. The approved application revert B2 charged the sponsor vault and consumed policy quota.
+
+6
+00:00:55,000 --> 00:01:04,000
+B2's policy quota reservation was approximately 9.64 times the actual gas expenditure, and every wei reconciles across sponsor-paid, sender-paid, and unresolved totals.
+
+7
+00:01:04,000 --> 00:01:11,000
+Account B's independent control transaction succeeds cleanly under its own quota.
+
+8
+00:01:11,000 --> 00:01:15,000
+Installable as an SDK or CLI, with 151 deterministic tests and keyless verification out of the box.
