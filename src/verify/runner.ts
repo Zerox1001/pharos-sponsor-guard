@@ -39,9 +39,20 @@ import {
 } from "../protocol/tx0x53.js";
 import {
   pharosAtlanticChain,
+  resolvePendingNonce,
   sendRawSponsoredTx,
   waitForRawReceipt,
 } from "../rpc/client.js";
+import {
+  checkAssertion,
+  countByStatus,
+  evaluateVerificationStatus,
+  stateAssertion,
+  type VerificationAssertion,
+  type VerificationStatus,
+} from "./assertions.js";
+import { resolveBlock, type BlockRef } from "./evidence.js";
+import { assertOutputsAreNotProtected } from "./outputs.js";
 import {
   renderSubmissionProofMarkdown,
   renderVerificationMarkdown,
@@ -53,6 +64,8 @@ export interface AccountSnapshot {
   role: string;
   address: Address;
   blockNumber: bigint;
+  /** Hash of `blockNumber`; every field of the snapshot was read at this block. */
+  blockHash?: Hex | null;
   nonce: number;
   ordinaryBalanceWei: bigint;
   ordinaryBalancePros: string;
@@ -63,7 +76,16 @@ export interface AccountSnapshot {
 export interface BoundaryCaseOutcome {
   id: string;
   title: string;
+  /** True only when `status === "PASS"`; kept for compatibility. */
   passed: boolean;
+  /**
+   * Assertion-derived status (v1.1.9): PASS all mandatory assertions hold,
+   * FAIL one is contradicted, INCONCLUSIVE required evidence is unavailable,
+   * NOT_EXECUTED the on-chain step was not performed in this mode.
+   */
+  status?: VerificationStatus;
+  /** Independently evaluated assertions behind `status`. */
+  assertions?: VerificationAssertion[];
   preflightVerdict: PreflightReport["verdict"];
   txHash?: Hex;
   explorerUrl?: string;
@@ -92,6 +114,8 @@ export interface VerificationReport {
   summary: {
     totalCases: number;
     passedCases: number;
+    /** v1.1.9: how many cases ended in each verification status. */
+    statusCounts?: Record<VerificationStatus, number>;
     accountBControlPassed: boolean;
     bonusConcurrencyExecuted: boolean;
   };
@@ -123,6 +147,7 @@ async function readChallengeBudget(
   client: PublicClient,
   sponsor: Address,
   account: Address,
+  blockNumber?: bigint,
 ): Promise<bigint | null> {
   return client
     .readContract({
@@ -130,26 +155,34 @@ async function readChallengeBudget(
       abi: CHALLENGE_SPONSOR_ABI,
       functionName: "remainingBudgetWei",
       args: [account],
+      ...(blockNumber !== undefined ? { blockNumber } : {}),
     })
     .catch(() => null);
 }
 
+/**
+ * Captures one account snapshot with every field read at the same explicit
+ * block (the given one, or the chain tip resolved once). Several independent
+ * `latest` reads are not guaranteed to share a chain state.
+ */
 async function captureAccountSnapshot(
   client: PublicClient,
   role: string,
   address: Address,
   challengeSponsor: Address,
+  block?: BlockRef,
 ): Promise<AccountSnapshot> {
-  const [block, nonce, balance, budget] = await Promise.all([
-    client.getBlock({ blockTag: "latest" }),
-    client.getTransactionCount({ address, blockTag: "latest" }),
-    client.getBalance({ address, blockTag: "latest" }),
-    readChallengeBudget(client, challengeSponsor, address),
+  const ref = block ?? (await resolveBlock(client, "latest"));
+  const [nonce, balance, budget] = await Promise.all([
+    client.getTransactionCount({ address, blockNumber: ref.number }),
+    client.getBalance({ address, blockNumber: ref.number }),
+    readChallengeBudget(client, challengeSponsor, address, ref.number),
   ]);
   return {
     role,
     address,
-    blockNumber: block.number,
+    blockNumber: ref.number,
+    blockHash: ref.blockHash,
     nonce,
     ordinaryBalanceWei: balance,
     ordinaryBalancePros: formatEther(balance),
@@ -157,6 +190,32 @@ async function captureAccountSnapshot(
     challengeBudgetPros: budget !== null ? formatEther(budget) : null,
   };
 }
+
+/** The on-chain step was intentionally not performed in this mode (optional: it does not decide the status). */
+const notExecutedOnChain: VerificationAssertion = stateAssertion(
+  "onchain_outcome",
+  "On-chain outcome",
+  "NOT_EXECUTED",
+  "no transaction is broadcast in this mode",
+  false,
+);
+
+/**
+ * Closes a case from independently evaluated assertions: `status` is derived,
+ * never assigned by hand, and `passed` is true only for PASS.
+ */
+function conclude(
+  outcome: BoundaryCaseOutcome,
+  assertions: VerificationAssertion[],
+): void {
+  outcome.assertions = assertions;
+  outcome.status = evaluateVerificationStatus(assertions);
+  outcome.passed = outcome.status === "PASS";
+}
+
+/** The on-chain step could not be observed (transport error, timeout): never a PASS and never a claim about the chain. */
+const inconclusiveOnChain = (note: string): VerificationAssertion =>
+  stateAssertion("onchain_outcome", "On-chain outcome observed", "INCONCLUSIVE", note, true);
 
 /**
  * Reports which code produced a proof: explicit PROOF_COMMIT override wins;
@@ -249,8 +308,15 @@ export async function runBoundaryVerification(
     );
   }
 
-  const [initialBlockObj, vaultMaxGasPrice] = await Promise.all([
-    opts.client.getBlock({ blockTag: "latest" }),
+  // The v1.1.0 evidence files are immutable: refuse before any network call or broadcast.
+  assertOutputsAreNotProtected([
+    opts.reportMarkdownPath,
+    opts.reportJsonPath,
+    opts.submissionProofPath,
+  ]);
+
+  const [initialRef, vaultMaxGasPrice] = await Promise.all([
+    resolveBlock(opts.client, "latest"),
     opts.client
       .readContract({
         address: sponsorRegistry,
@@ -260,7 +326,7 @@ export async function runBoundaryVerification(
       })
       .catch(() => null),
   ]);
-  const baseFee = initialBlockObj.baseFeePerGas ?? 1_000_000_000n;
+  const baseFee = initialRef.baseFeePerGas ?? 1_000_000_000n;
   const fees = selectFeeParams(baseFee, vaultMaxGasPrice);
 
   const poolList = [
@@ -335,19 +401,8 @@ export async function runBoundaryVerification(
     payerData?: Hex;
     gasLimit?: bigint;
   }): Promise<SponsoredTxUnsigned> => {
-    const nonce = BigInt(
-      await opts.client
-        .getTransactionCount({
-          address: params.sender,
-          blockTag: "pending",
-        })
-        .catch(() =>
-          opts.client.getTransactionCount({
-            address: params.sender,
-            blockTag: "latest",
-          }),
-        ),
-    );
+    // Same policy as the SDK and CLI: pending nonce first, explicit `latest` fallback.
+    const nonce = BigInt(await resolvePendingNonce(opts.client, params.sender).then((r) => r.nonce));
     return {
       chainId: PHAROS_ATLANTIC.chainId,
       nonce,
@@ -367,11 +422,13 @@ export async function runBoundaryVerification(
     challengeSponsor.toLowerCase() ===
     ATLANTIC_CONTRACTS.challengeSponsor.toLowerCase();
 
-  // Helper to capture balance + ChallengeSponsor quota for a sender before/after a tx
+  // Helper to capture balance + ChallengeSponsor quota for a sender before/after a tx,
+  // both read at one explicit block so the pair describes a single chain state.
   const captureSenderState = async (address: Address) => {
+    const ref = await resolveBlock(opts.client, "latest");
     const [balanceWei, quotaWei] = await Promise.all([
-      opts.client.getBalance({ address, blockTag: "latest" }),
-      readChallengeBudget(opts.client, challengeSponsor, address),
+      opts.client.getBalance({ address, blockNumber: ref.number }),
+      readChallengeBudget(opts.client, challengeSponsor, address, ref.number),
     ]);
     return { balanceWei, quotaWei };
   };
@@ -402,10 +459,17 @@ export async function runBoundaryVerification(
         : policyDecisionA1 === undefined ||
           policyDecisionA1 === "InsufficientBudget");
 
+    const preflightAssertion = stateAssertion(
+      "preflight_block",
+      `Preflight predicts BLOCK for the spoofed request (policy ${policyDecisionA1 ?? "unknown"})`,
+      preflightMatchedA1 ? "PASS" : "FAIL",
+      undefined,
+      true,
+    );
     const outcome: BoundaryCaseOutcome = {
       id: "A1_IDENTITY_SPOOF",
       title: "Case A1: Account C spoofing Account A via payerData",
-      passed: preflightMatchedA1,
+      passed: false,
       preflightVerdict: preflight.verdict,
       notes: [
         `Preflight verdict: ${preflight.verdict}${policyDecisionA1 ? ` (policyDecision=${policyDecisionA1})` : ""}.`,
@@ -431,15 +495,13 @@ export async function runBoundaryVerification(
           captureSenderState(senderCAddr),
           readChallengeBudget(opts.client, challengeSponsor, senderAAddr),
         ]);
-        const aQuotaUnchanged =
-          aQuotaBefore !== null && aQuotaBefore === aQuotaAfter;
         outcome.txHash = hash;
         outcome.explorerUrl = explorerTxUrl(hash);
         if (!receipt) {
-          outcome.passed = false;
           outcome.notes.push(
             "Receipt timed out — cannot confirm on-chain policy decline (timeout never counts as PASS).",
           );
+          conclude(outcome, [preflightAssertion, inconclusiveOnChain("receipt timed out")]);
         } else {
           const attr = await attributeTransactionFee(
             opts.client,
@@ -453,11 +515,17 @@ export async function runBoundaryVerification(
             },
           );
           outcome.attribution = attr;
-          outcome.passed =
-            preflightMatchedA1 &&
-            attr.classification === "SPONSOR_DECLINED_SENDER_PAID" &&
-            attr.feeBearer === "SENDER_ORDINARY_BALANCE" &&
-            aQuotaUnchanged;
+          conclude(outcome, [
+            preflightAssertion,
+            checkAssertion({ id: "classification", label: "Fee classification", expected: "SPONSOR_DECLINED_SENDER_PAID", observed: attr.classification }),
+            checkAssertion({ id: "fee_bearer", label: "Fee bearer", expected: "SENDER_ORDINARY_BALANCE", observed: attr.feeBearer }),
+            checkAssertion({
+              id: "spoofed_identity_quota_delta_wei",
+              label: "Spoofed identity's remainingBudgetWei change across the tx (wei)",
+              expected: "0",
+              observed: aQuotaBefore !== null && aQuotaAfter !== null ? (aQuotaAfter - aQuotaBefore).toString() : null,
+            }),
+          ]);
           outcome.notes.push(...attr.reconciliationNotes);
           if (aQuotaBefore !== null && aQuotaAfter !== null) {
             outcome.notes.push(
@@ -466,13 +534,15 @@ export async function runBoundaryVerification(
           }
         }
       } catch (err) {
-        outcome.passed = false;
         outcome.broadcastError =
           err instanceof Error ? err.message : String(err);
         outcome.notes.push(
           `Broadcast/network error — cannot confirm on-chain policy decline (transport errors never count as PASS): ${outcome.broadcastError}`,
         );
+        conclude(outcome, [preflightAssertion, inconclusiveOnChain(`broadcast/transport error: ${outcome.broadcastError}`)]);
       }
+    } else {
+      conclude(outcome, [preflightAssertion, notExecutedOnChain]);
     }
     cases.push(outcome);
   }
@@ -501,10 +571,17 @@ export async function runBoundaryVerification(
         ? policyDecisionA2 === "NonZeroValue"
         : policyDecisionA2 === undefined || policyDecisionA2 === "NonZeroValue");
 
+    const preflightAssertion = stateAssertion(
+      "preflight_block",
+      `Preflight predicts BLOCK for the tampered request (policy ${policyDecisionA2 ?? "unknown"})`,
+      preflightMatchedA2 ? "PASS" : "FAIL",
+      undefined,
+      true,
+    );
     const outcome: BoundaryCaseOutcome = {
       id: "A2_CALL_ISOLATION",
       title: "Case A2: Account A tampering with nonzero native value (value = 1 wei)",
-      passed: preflightMatchedA2,
+      passed: false,
       preflightVerdict: preflight.verdict,
       notes: [
         `Preflight verdict: ${preflight.verdict}${policyDecisionA2 ? ` (policyDecision=${policyDecisionA2})` : ""}.`,
@@ -524,15 +601,13 @@ export async function runBoundaryVerification(
         const hash = await sendRawSponsoredTx(opts.client, raw);
         const receipt = await waitForRawReceipt(opts.client, hash, 30_000);
         const aAfter = await captureSenderState(senderAAddr);
-        const aQuotaUnchanged =
-          aBefore.quotaWei !== null && aBefore.quotaWei === aAfter.quotaWei;
         outcome.txHash = hash;
         outcome.explorerUrl = explorerTxUrl(hash);
         if (!receipt) {
-          outcome.passed = false;
           outcome.notes.push(
             "Receipt timed out — cannot confirm on-chain policy decline (timeout never counts as PASS).",
           );
+          conclude(outcome, [preflightAssertion, inconclusiveOnChain("receipt timed out")]);
         } else {
           const attr = await attributeTransactionFee(
             opts.client,
@@ -546,11 +621,17 @@ export async function runBoundaryVerification(
             },
           );
           outcome.attribution = attr;
-          outcome.passed =
-            preflightMatchedA2 &&
-            attr.classification === "SPONSOR_DECLINED_SENDER_PAID" &&
-            attr.feeBearer === "SENDER_ORDINARY_BALANCE" &&
-            aQuotaUnchanged;
+          conclude(outcome, [
+            preflightAssertion,
+            checkAssertion({ id: "classification", label: "Fee classification", expected: "SPONSOR_DECLINED_SENDER_PAID", observed: attr.classification }),
+            checkAssertion({ id: "fee_bearer", label: "Fee bearer", expected: "SENDER_ORDINARY_BALANCE", observed: attr.feeBearer }),
+            checkAssertion({
+              id: "sender_quota_delta_wei",
+              label: "Sender's remainingBudgetWei change across the tx (wei)",
+              expected: "0",
+              observed: aBefore.quotaWei !== null && aAfter.quotaWei !== null ? (aAfter.quotaWei - aBefore.quotaWei).toString() : null,
+            }),
+          ]);
           outcome.notes.push(...attr.reconciliationNotes);
           if (aBefore.quotaWei !== null && aAfter.quotaWei !== null) {
             outcome.notes.push(
@@ -559,13 +640,15 @@ export async function runBoundaryVerification(
           }
         }
       } catch (err) {
-        outcome.passed = false;
         outcome.broadcastError =
           err instanceof Error ? err.message : String(err);
         outcome.notes.push(
           `Broadcast/network error — cannot confirm on-chain policy decline (transport errors never count as PASS): ${outcome.broadcastError}`,
         );
+        conclude(outcome, [preflightAssertion, inconclusiveOnChain(`broadcast/transport error: ${outcome.broadcastError}`)]);
       }
+    } else {
+      conclude(outcome, [preflightAssertion, notExecutedOnChain]);
     }
     cases.push(outcome);
   }
@@ -587,7 +670,7 @@ export async function runBoundaryVerification(
     const outcome: BoundaryCaseOutcome = {
       id: "B1_SPONSORED_SUCCESS",
       title: "Case B1: Account A valid sponsored 0x53 transaction (ReferenceApp.run(1))",
-      passed: dryRun ? preflight.verdict !== "BLOCK" : false,
+      passed: false,
       preflightVerdict: preflight.verdict,
       notes: [
         `Preflight verdict: ${preflight.verdict}.`,
@@ -624,14 +707,27 @@ export async function runBoundaryVerification(
         outcome.txHash = hash;
         outcome.explorerUrl = explorerTxUrl(hash);
         outcome.attribution = attr;
-        outcome.passed = attr.classification === "SPONSORED_SUCCESS";
+        conclude(outcome, [
+          checkAssertion({ id: "classification", label: "Fee classification", expected: "SPONSORED_SUCCESS", observed: attr.classification }),
+        ]);
         outcome.notes.push(...attr.reconciliationNotes);
       } catch (err) {
-        outcome.passed = false;
         outcome.broadcastError =
           err instanceof Error ? err.message : String(err);
         outcome.notes.push(`Broadcast or receipt failed: ${outcome.broadcastError}`);
+        conclude(outcome, [inconclusiveOnChain(`broadcast or receipt failed: ${outcome.broadcastError}`)]);
       }
+    } else {
+      conclude(outcome, [
+        stateAssertion(
+          "preflight_allow",
+          "Preflight decision is ALLOW for this transaction",
+          preflight.verdict === "ALLOW" ? "PASS" : "FAIL",
+          undefined,
+          true,
+        ),
+        notExecutedOnChain,
+      ]);
     }
     cases.push(outcome);
   }
@@ -656,12 +752,30 @@ export async function runBoundaryVerification(
     const willPayWouldApprove = preflight.checks.some(
       (c) => c.id === "payer_auth" && c.severity === "PASS",
     );
+    // A willPay simulation that could not run is not a sponsor decision.
+    const sponsorSimUnavailable =
+      preflight.checks.find((c) => c.id === "payer_auth")?.details
+        ?.simulationUnavailable === true;
 
+    const revertAssertion = stateAssertion(
+      "preflight_detects_revert_drain",
+      "Preflight identifies the predictable application revert",
+      detectedRevertDrain ? "PASS" : "FAIL",
+      undefined,
+      true,
+    );
+    const sponsorAssertion = stateAssertion(
+      "preflight_sponsor_approves",
+      "Sponsor policy would approve this request (willPay simulation)",
+      willPayWouldApprove ? "PASS" : sponsorSimUnavailable ? "INCONCLUSIVE" : "FAIL",
+      undefined,
+      true,
+    );
     const outcome: BoundaryCaseOutcome = {
       id: "B2_APP_REVERT_ATTRIBUTION",
       title:
         "Case B2: Account A intentional app-level revert (ReferenceApp.run(0) — sponsor charged & quota consumed)",
-      passed: dryRun ? detectedRevertDrain && willPayWouldApprove : false,
+      passed: false,
       preflightVerdict: preflight.verdict,
       notes: [
         `Preflight Revert-Drain Guard detected revert: ${detectedRevertDrain} (willPay still approved: ${willPayWouldApprove}).`,
@@ -692,25 +806,34 @@ export async function runBoundaryVerification(
             quotaAfterWei: aAfter.quotaWei ?? undefined,
           },
         );
-        const quotaConsumed =
-          aBefore.quotaWei !== null &&
-          aAfter.quotaWei !== null &&
-          aAfter.quotaWei < aBefore.quotaWei;
         outcome.txHash = hash;
         outcome.explorerUrl = explorerTxUrl(hash);
         outcome.attribution = attr;
-        outcome.passed =
-          detectedRevertDrain &&
-          attr.classification === "SPONSORED_APP_REVERT" &&
-          attr.feeBearer === "SPONSOR_VAULT" &&
-          quotaConsumed;
+        conclude(outcome, [
+          revertAssertion,
+          checkAssertion({ id: "classification", label: "Fee classification", expected: "SPONSORED_APP_REVERT", observed: attr.classification }),
+          checkAssertion({ id: "fee_bearer", label: "Fee bearer", expected: "SPONSOR_VAULT", observed: attr.feeBearer }),
+          checkAssertion({
+            id: "quota_decreased",
+            label: "Policy quota decreased across the transaction",
+            expected: "yes",
+            observed:
+              aBefore.quotaWei !== null && aAfter.quotaWei !== null
+                ? aAfter.quotaWei < aBefore.quotaWei
+                  ? "yes"
+                  : "no"
+                : null,
+          }),
+        ]);
         outcome.notes.push(...attr.reconciliationNotes);
       } catch (err) {
-        outcome.passed = false;
         outcome.broadcastError =
           err instanceof Error ? err.message : String(err);
         outcome.notes.push(`Broadcast or receipt failed: ${outcome.broadcastError}`);
+        conclude(outcome, [revertAssertion, inconclusiveOnChain(`broadcast or receipt failed: ${outcome.broadcastError}`)]);
       }
+    } else {
+      conclude(outcome, [revertAssertion, sponsorAssertion, notExecutedOnChain]);
     }
     cases.push(outcome);
   }
@@ -746,10 +869,7 @@ export async function runBoundaryVerification(
       notes: [],
     };
     try {
-      const aBalBefore = await opts.client.getBalance({
-        address: accA.address,
-        blockTag: "latest",
-      });
+      const aBalBefore = (await captureSenderState(accA.address)).balanceWei;
       const hash = await walletClient.sendTransaction({
         to: challengeSponsor,
         data: willPayCalldata,
@@ -758,10 +878,7 @@ export async function runBoundaryVerification(
         maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
       });
       await waitForRawReceipt(opts.client, hash);
-      const aBalAfter = await opts.client.getBalance({
-        address: accA.address,
-        blockTag: "latest",
-      });
+      const aBalAfter = (await captureSenderState(accA.address)).balanceWei;
       const attr = await attributeTransactionFee(
         opts.client,
         hash,
@@ -774,11 +891,14 @@ export async function runBoundaryVerification(
       outcome.txHash = hash;
       outcome.explorerUrl = explorerTxUrl(hash);
       outcome.attribution = attr;
-      outcome.passed = attr.classification === "SELF_PAID_DIRECT";
+      conclude(outcome, [
+        checkAssertion({ id: "classification", label: "Fee classification", expected: "SELF_PAID_DIRECT", observed: attr.classification }),
+      ]);
       outcome.notes.push(...attr.reconciliationNotes);
     } catch (err) {
       outcome.broadcastError = err instanceof Error ? err.message : String(err);
       outcome.notes.push(`Direct self-paid call failed: ${outcome.broadcastError}`);
+      conclude(outcome, [inconclusiveOnChain(`direct self-paid call failed: ${outcome.broadcastError}`)]);
     }
     cases.push(outcome);
   }
@@ -802,7 +922,7 @@ export async function runBoundaryVerification(
     const outcome: BoundaryCaseOutcome = {
       id: "B4_ACCOUNT_B_CONTROL",
       title: "Case B4: Account B clean control sponsored 0x53 transaction (ReferenceApp.run(1))",
-      passed: dryRun ? preflight.verdict !== "BLOCK" : false,
+      passed: false,
       preflightVerdict: preflight.verdict,
       notes: [
         `Preflight verdict: ${preflight.verdict}.`,
@@ -839,21 +959,33 @@ export async function runBoundaryVerification(
         outcome.txHash = hash;
         outcome.explorerUrl = explorerTxUrl(hash);
         outcome.attribution = attr;
-        outcome.passed =
-          attr.classification === "SPONSORED_SUCCESS" &&
-          attr.feeBearer === "SPONSOR_VAULT" &&
-          (attr.senderOrdinaryDeltaWei === null ||
-            attr.senderOrdinaryDeltaWei === 0n);
+        // A confirmed zero sender expenditure needs an observed delta of exactly
+        // zero; an unavailable balance read leaves the control inconclusive.
+        conclude(outcome, [
+          checkAssertion({ id: "classification", label: "Fee classification", expected: "SPONSORED_SUCCESS", observed: attr.classification }),
+          checkAssertion({ id: "fee_bearer", label: "Fee bearer", expected: "SPONSOR_VAULT", observed: attr.feeBearer }),
+          checkAssertion({ id: "sender_balance_delta_wei", label: "Sender ordinary balance change across the tx (wei)", expected: "0", observed: attr.senderOrdinaryDeltaWei?.toString() ?? null }),
+        ]);
         accountBControlPassed = outcome.passed;
         outcome.notes.push(...attr.reconciliationNotes);
       } catch (err) {
-        outcome.passed = false;
-        accountBControlPassed = false;
         outcome.broadcastError =
           err instanceof Error ? err.message : String(err);
         outcome.notes.push(`Broadcast or receipt failed: ${outcome.broadcastError}`);
+        conclude(outcome, [inconclusiveOnChain(`broadcast or receipt failed: ${outcome.broadcastError}`)]);
+        accountBControlPassed = false;
       }
     } else {
+      conclude(outcome, [
+        stateAssertion(
+          "preflight_allow",
+          "Preflight decision is ALLOW for this transaction",
+          preflight.verdict === "ALLOW" ? "PASS" : "FAIL",
+          undefined,
+          true,
+        ),
+        notExecutedOnChain,
+      ]);
       accountBControlPassed = outcome.passed;
     }
     cases.push(outcome);
@@ -932,22 +1064,28 @@ export async function runBoundaryVerification(
       }
     }
 
-    cases.push({
+    const bonus: BoundaryCaseOutcome = {
       id: "C_BONUS_CONCURRENT_MICRO_POOL",
       title:
         "Bonus C: Two concurrent sponsored requests competing for 1 micro-pool slot",
-      passed: acceptedCount === 2 && resolvedCount === 2 && approvedCount === 1,
+      passed: false,
       preflightVerdict: "ALLOW",
       notes: [
         `Accepted: ${acceptedCount}/2, resolved: ${resolvedCount}/2, sponsor-approved (success or sponsor-billed revert): ${approvedCount} (invariant: both accepted & resolved, exactly 1 approved).`,
         ...settledNotes,
       ],
-    });
+    };
+    conclude(bonus, [
+      checkAssertion({ id: "broadcast_accepted", label: "Both transactions accepted by the node", expected: "2", observed: String(acceptedCount) }),
+      checkAssertion({ id: "receipts_resolved", label: "Both transactions resolved with a receipt", expected: "2", observed: String(resolvedCount) }),
+      checkAssertion({ id: "exactly_one_approved", label: "Exactly one transaction is sponsor-approved (success or sponsor-billed revert)", expected: "1", observed: String(approvedCount) }),
+    ]);
+    cases.push(bonus);
   }
 
-  // Final snapshots
-  const [finalBlockObj, finalPools] = await Promise.all([
-    opts.client.getBlock({ blockTag: "latest" }),
+  // Final snapshots: every account field is read at one explicit block.
+  const [finalRef, finalPools] = await Promise.all([
+    resolveBlock(opts.client, "latest"),
     snapshotSponsorPools({
       client: opts.client,
       sponsors: poolList,
@@ -962,6 +1100,7 @@ export async function runBoundaryVerification(
         "Account A (Experiments)",
         snapshotAddrA,
         challengeSponsor,
+        finalRef,
       ),
     );
   }
@@ -972,6 +1111,7 @@ export async function runBoundaryVerification(
         "Account B (Control)",
         snapshotAddrB,
         challengeSponsor,
+        finalRef,
       ),
     );
   }
@@ -982,6 +1122,7 @@ export async function runBoundaryVerification(
         "Account C (Zero-Quota)",
         snapshotAddrC,
         challengeSponsor,
+        finalRef,
       ),
     );
   }
@@ -996,8 +1137,8 @@ export async function runBoundaryVerification(
     challengeSponsor,
     targetedSponsor,
     targetApp,
-    initialBlock: initialBlockObj.number.toString(),
-    finalBlock: finalBlockObj.number.toString(),
+    initialBlock: initialRef.number.toString(),
+    finalBlock: finalRef.number.toString(),
     initialAccounts,
     initialPools,
     cases,
@@ -1006,6 +1147,7 @@ export async function runBoundaryVerification(
     summary: {
       totalCases: cases.length,
       passedCases: cases.filter((c) => c.passed).length,
+      statusCounts: countByStatus(cases.map((c) => c.status ?? "NOT_EXECUTED")),
       accountBControlPassed,
       bonusConcurrencyExecuted,
     },
@@ -1035,7 +1177,10 @@ export async function runBoundaryVerification(
     await mkdir(dirname(opts.submissionProofPath), { recursive: true });
     await writeFile(
       opts.submissionProofPath,
-      renderSubmissionProofMarkdown(report),
+      renderSubmissionProofMarkdown(report, {
+        reportMarkdownPath: opts.reportMarkdownPath,
+        reportJsonPath: opts.reportJsonPath,
+      }),
       "utf8",
     );
   }

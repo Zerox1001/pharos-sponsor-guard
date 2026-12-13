@@ -14,7 +14,7 @@ sender-paid declines.
 | `SPONSOR_DECLINED_SENDER_PAID` | 0x53 tx, status 0x0, `willPay` declined at execution | Sender ordinary balance |
 | `SELF_PAID_DIRECT` | Non-0x53 tx (any status) | Sender |
 | `PENDING_NOT_INCLUDED` | Known to node, no receipt yet | Unknown (none charged yet) |
-| `REJECTED_NOT_INCLUDED` | Unknown to node (admission/validation rejection) | None (0 charged) |
+| `REJECTED_NOT_INCLUDED` | Not known to the queried node. That alone does not establish why (never propagated, dropped, or not yet seen) | None |
 | `SPONSORED_UNRESOLVED` | 0x53 reverted, evidence missing or contradictory | Unresolved — we refuse to guess |
 
 ## Evidence priority (transaction-level first, aggregates last)
@@ -30,7 +30,18 @@ sender-paid declines.
 4. **Sender ordinary-balance delta** (snapshot, else block N−1/N): exactly
    `−fee` ⇒ sender paid; exactly `0` (with vault movement) ⇒ sponsor paid.
 5. **Vault unchanged** with unknown sender delta ⇒ declined. This is the
-   weakest rung and is *never* used when other evidence exists.
+   weakest rung and is only reached when sender-delta evidence is unavailable.
+
+An unchanged quota says "declined" only when the sender was not observed to
+have paid nothing: a declined call is paid by its sender, so a sender delta of
+exactly `0` contradicts a decline.
+
+Every result also carries its **confidence** — `CONFIRMED` (a
+transaction-specific record decided it), `CORROBORATED` (at least two
+independent block-level observations agree), `INFERRED` (one observation),
+`UNRESOLVED` — plus the reasons and evidence items behind it. A refused or
+unusable trace is `UNAVAILABLE`, never read as a decline. Vocabulary and
+rules: [EVIDENCE-MODEL.md](./EVIDENCE-MODEL.md).
 
 Contradictions degrade to `SPONSORED_UNRESOLVED` with an explanatory note —
 e.g. quota decreased *and* sender paid the full fee in the same snapshot
@@ -56,6 +67,14 @@ await attributeTransactionFee(client, txHash, registry, snapshot, { adapter });
 Without an explicitly supplied adapter, archive quota reads are *not*
 attempted (backward compatibility with the v1.1.0 proof paths); with one,
 `getQuotaSnapshot` fills missing quota fields at blocks N−1/N.
+
+The work is split in two, so offline replay runs the same interpretation
+code as a live call: `collectAttributionEvidence(client, txHash, { adapter })`
+gathers the observations over RPC, and
+`interpretAttributionEvidence(evidence, adapter)` is a pure function.
+`attributeTransactionFee` is the two in sequence, with its signature
+unchanged. A minimal adapter for a payer with another event scheme is in
+[`examples/custom-adapter.ts`](../examples/custom-adapter.ts).
 
 ## Known limitations
 

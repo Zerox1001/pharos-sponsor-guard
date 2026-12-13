@@ -1,4 +1,4 @@
-import type { Abi, Address, Hex, PublicClient } from "viem";
+import { hexToBigInt, type Abi, type Address, type Hex, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   attributeTransactionFee,
@@ -10,6 +10,7 @@ import {
   type SponsoredTxUnsigned,
 } from "../protocol/tx0x53.js";
 import {
+  getRawTransactionByHash,
   sendRawSponsoredTx,
   waitForRawReceipt,
   type RawRpcReceipt,
@@ -32,6 +33,28 @@ export interface GuardedSendOptions {
 
 export type BroadcastAcceptanceState = "ACCEPTED" | "REJECTED" | "UNKNOWN";
 
+/**
+ * Submission — what became of handing the signed transaction to a node:
+ * - NOT_SUBMITTED: the guard blocked it; no node ever saw it.
+ * - ACCEPTED:      a node returned a hash (or reported it as already known).
+ * - REJECTED:      a node answered with an explicit error other than a pool-state conflict.
+ * - UNKNOWN:       the send failed without an answer; the node may hold the transaction.
+ */
+export type SubmissionState = "NOT_SUBMITTED" | "ACCEPTED" | "REJECTED" | "UNKNOWN";
+
+/**
+ * Inclusion — whether the transaction is known to have reached a block:
+ * - PENDING:      accepted, no receipt yet (known to the node at last check).
+ * - INCLUDED:     a receipt exists.
+ * - NOT_FOUND:    after a receipt timeout, the node does not know the transaction.
+ * - UNKNOWN:      not determined (not waited for, lookup failed, or never accepted).
+ * - NOT_APPLICABLE: nothing was submitted for inclusion.
+ */
+export type InclusionState = "PENDING" | "INCLUDED" | "NOT_FOUND" | "UNKNOWN" | "NOT_APPLICABLE";
+
+/** Execution — what the included transaction did. UNKNOWN until a receipt is observed. */
+export type ExecutionState = "SUCCESS" | "REVERTED" | "UNKNOWN" | "NOT_APPLICABLE";
+
 export interface GuardedSendResult {
   broadcasted: boolean;
   status: "blocked" | "broadcasted" | "confirmed" | "unconfirmed";
@@ -42,13 +65,46 @@ export interface GuardedSendResult {
    * - UNKNOWN: send call errored after signing; the node may have accepted the tx
    */
   broadcastState: BroadcastAcceptanceState;
+  /**
+   * Submission lifecycle. Refines the legacy `broadcastState`, whose `REJECTED`
+   * always meant "never submitted" (`NOT_SUBMITTED` here) and whose `UNKNOWN`
+   * covers both `REJECTED` and `UNKNOWN` here.
+   */
+  submission: SubmissionState;
+  /** Inclusion lifecycle; `NOT_FOUND` is an observation about the queried node, not proof of rejection. */
+  inclusion: InclusionState;
+  /** Execution lifecycle of the included transaction. */
+  execution: ExecutionState;
   preflight: PreflightReport;
   blockedReasons: string[];
   txHash?: Hex;
   receipt?: RawRpcReceipt | null;
   attribution?: FeeAttributionResult;
   receiptError?: string;
+  attributionError?: string;
 }
+
+/**
+ * A JSON-RPC error code anywhere on the error chain means a node answered with
+ * an error; transport failures (timeouts, HTTP 5xx, dropped connections) carry none.
+ */
+function isNodeErrorResponse(err: unknown): boolean {
+  for (
+    let e = err;
+    e && typeof e === "object";
+    e = (e as { cause?: unknown }).cause
+  ) {
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === "number" && code < 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Errors that mean another transaction occupies this nonce: the present one
+ * may already be mined or may have been replaced, so its acceptance stays UNKNOWN.
+ */
+const NONCE_OCCUPIED_ERROR = /nonce too low|replacement transaction underpriced|underpriced/i;
 
 /**
  * Runs the 6-stage preflight guard and broadcasts the signed 0x53 transaction ONLY when
@@ -107,6 +163,9 @@ export async function guardedSend(
       broadcasted: false,
       broadcastState: "REJECTED",
       status: "blocked",
+      submission: "NOT_SUBMITTED",
+      inclusion: "NOT_APPLICABLE",
+      execution: "NOT_APPLICABLE",
       preflight,
       blockedReasons,
     };
@@ -131,15 +190,24 @@ export async function guardedSend(
       // the locally computed hash (deterministic for a typed tx) is preserved.
       // broadcastState=UNKNOWN because acceptance is unconfirmed — callers
       // must check this hash on-chain before any rebroadcast same nonce.
+      // A node that answered with an error rejected the transaction — unless
+      // the error says the nonce is occupied, which leaves acceptance unknown.
+      const rejected =
+        isNodeErrorResponse(err) && !NONCE_OCCUPIED_ERROR.test(msg);
       return {
         broadcasted: false,
         broadcastState: "UNKNOWN",
         status: "unconfirmed",
+        submission: rejected ? "REJECTED" : "UNKNOWN",
+        inclusion: rejected ? "NOT_APPLICABLE" : "UNKNOWN",
+        execution: rejected ? "NOT_APPLICABLE" : "UNKNOWN",
         preflight,
         blockedReasons: [],
         txHash: localTxHash,
         receipt: null,
-        receiptError: `sendRawTransaction failed after signing; tx may already be accepted by the node — check txHash ${localTxHash} on-chain before rebroadcasting with the same nonce: ${msg}`,
+        receiptError: rejected
+          ? `sendRawTransaction was rejected by the node: ${msg}. Locally computed txHash ${localTxHash} is preserved — check it on-chain before rebroadcasting with the same nonce.`
+          : `sendRawTransaction failed after signing; tx may already be accepted by the node — check txHash ${localTxHash} on-chain before rebroadcasting with the same nonce: ${msg}`,
       };
     }
   }
@@ -149,6 +217,9 @@ export async function guardedSend(
       broadcasted: true,
       broadcastState: "ACCEPTED",
       status: "broadcasted",
+      submission: "ACCEPTED",
+      inclusion: "PENDING",
+      execution: "UNKNOWN",
       preflight,
       blockedReasons: [],
       txHash,
@@ -163,6 +234,9 @@ export async function guardedSend(
       broadcasted: true,
       broadcastState: "ACCEPTED",
       status: "unconfirmed",
+      submission: "ACCEPTED",
+      inclusion: "UNKNOWN",
+      execution: "UNKNOWN",
       preflight,
       blockedReasons: [],
       txHash,
@@ -171,10 +245,19 @@ export async function guardedSend(
     };
   }
   if (!receipt) {
+    // "Still pending" and "this node does not know the transaction" are
+    // different observations; a failed lookup leaves the state unknown.
+    const known = await getRawTransactionByHash(client, txHash).then(
+      (tx) => tx !== null,
+      () => undefined,
+    );
     return {
       broadcasted: true,
       broadcastState: "ACCEPTED",
       status: "unconfirmed",
+      submission: "ACCEPTED",
+      inclusion: known === undefined ? "UNKNOWN" : known ? "PENDING" : "NOT_FOUND",
+      execution: "UNKNOWN",
       preflight,
       blockedReasons: [],
       txHash,
@@ -200,11 +283,14 @@ export async function guardedSend(
     broadcasted: true,
     broadcastState: "ACCEPTED",
     status: "confirmed",
+    submission: "ACCEPTED",
+    inclusion: "INCLUDED",
+    execution: hexToBigInt(receipt.status) === 1n ? "SUCCESS" : "REVERTED",
     preflight,
     blockedReasons: [],
     txHash,
     receipt,
     attribution,
-    ...(attributionError ? { receiptError: attributionError } : {}),
+    ...(attributionError ? { receiptError: attributionError, attributionError } : {}),
   };
 }

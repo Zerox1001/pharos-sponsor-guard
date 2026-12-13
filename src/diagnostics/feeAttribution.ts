@@ -14,12 +14,15 @@ import {
 } from "../protocol/abis.js";
 import {
   ATLANTIC_CONTRACTS,
+  INTERFACE_IDS,
   SPONSORED_TX_TYPE_HEX,
   explorerTxUrl,
 } from "../protocol/constants.js";
 import {
   getRawTransactionByHash,
   getRawTransactionReceipt,
+  type RawRpcReceipt,
+  type RawRpcTransaction,
 } from "../rpc/client.js";
 
 export type FeeClassification =
@@ -50,6 +53,102 @@ export type SponsorDecisionSource =
   | "unresolved"
   | null;
 
+// ── Evidence model (v1.1.9) ──────────────────────────────────────────────────
+
+/**
+ * How strongly the collected evidence establishes the fee bearer. Independent
+ * of `classification`: a decided classification can rest on weak evidence.
+ * - CONFIRMED:    transaction-specific evidence alone settles it — the tx type,
+ *                 a successful 0x53 receipt, a payer approval log in this
+ *                 receipt, or an interpretable sponsorWillPay trace frame.
+ * - CORROBORATED: decided from block-level/snapshot observations, with at least
+ *                 two independent observations agreeing.
+ * - INFERRED:     decided from a single block-level/snapshot observation.
+ * - UNRESOLVED:   evidence is missing or contradictory.
+ */
+export type EvidenceConfidence =
+  | "CONFIRMED"
+  | "CORROBORATED"
+  | "INFERRED"
+  | "UNRESOLVED";
+
+export type EvidenceAvailability = "AVAILABLE" | "UNAVAILABLE" | "NOT_APPLICABLE";
+
+/**
+ * Availability of an execution-time sponsor trace (`debug_traceTransaction`).
+ * A trace state is never a sponsor decision.
+ * - AVAILABLE:       an interpretable sponsorWillPay frame for the payer was returned.
+ * - UNAVAILABLE:     the trace service did not answer (HTTP 403 on a public
+ *                    endpoint, timeouts, 5xx).
+ * - UNSUPPORTED:     the node does not implement the method (JSON-RPC -32601).
+ * - INCOMPLETE:      a trace came back without a sponsorWillPay frame for the payer.
+ * - UNINTERPRETABLE: a frame came back but its output is not a canonical bool.
+ * - NOT_APPLICABLE:  no trace was needed (successful or non-0x53 transaction).
+ */
+export type TraceAvailability =
+  | "AVAILABLE"
+  | "UNAVAILABLE"
+  | "UNSUPPORTED"
+  | "INCOMPLETE"
+  | "UNINTERPRETABLE"
+  | "NOT_APPLICABLE";
+
+export type EvidenceSource =
+  | "transaction_type"
+  | "receipt_status"
+  | "payer_approval_log"
+  | "debug_trace"
+  | "policy_quota"
+  | "sender_balance"
+  | "sponsor_vault";
+
+/**
+ * Where an observation comes from: this transaction alone, block N−1/N
+ * aggregates (which include other same-block activity), or a pre/post snapshot
+ * supplied by the caller around its own broadcast.
+ */
+export type EvidenceScope = "transaction" | "block" | "snapshot";
+
+export interface EvidenceItem {
+  source: EvidenceSource;
+  scope: EvidenceScope;
+  availability: EvidenceAvailability;
+  /** Block the observation is pinned to; null when not block-pinned (snapshot or not included). */
+  blockNumber: bigint | null;
+  blockHash: Hex | null;
+  interpretation: string;
+  limitation?: string;
+}
+
+export interface EvidenceConflict {
+  detail: string;
+  sources?: [EvidenceSource, EvidenceSource];
+}
+
+/** Machine-readable explanation codes: what decided the outcome and what was unavailable. */
+export type EvidenceReason =
+  | "TYPE_NOT_SPONSORED"
+  | "RECEIPT_SUCCESS"
+  | "PAYER_APPROVAL_LOG"
+  | "TRACE_SPONSOR_WILL_PAY"
+  | "SENDER_PAID_FULL_FEE"
+  | "SENDER_PAID_ZERO"
+  | "VAULT_DEBITED"
+  | "VAULT_UNCHANGED"
+  | "QUOTA_DECREASED"
+  | "QUOTA_UNCHANGED"
+  | "EVIDENCE_MISSING"
+  | "EVIDENCE_CONTRADICTORY"
+  | "TRACE_UNAVAILABLE"
+  | "TRACE_UNSUPPORTED"
+  | "TRACE_INCOMPLETE"
+  | "TRACE_UNINTERPRETABLE"
+  | "SENDER_BALANCE_UNAVAILABLE"
+  | "VAULT_BALANCE_UNAVAILABLE"
+  | "POLICY_QUOTA_UNAVAILABLE"
+  | "TX_PENDING"
+  | "TX_NOT_FOUND";
+
 export interface FeeAttributionResult {
   txHash: Hex;
   explorerUrl: string;
@@ -61,13 +160,31 @@ export interface FeeAttributionResult {
   sender: Address | null;
   to: Address | null;
   payer: Address | null;
+  /**
+   * Sponsor decision when established. `null` when unknown — including a
+   * transaction the queried node does not know (absence of a record is not a
+   * sponsor decision) and pending transactions.
+   */
   sponsorApproved: boolean | null;
   sponsorDecisionSource: SponsorDecisionSource;
+  /** Evidence quality behind the classification: confirmed / missing / contradictory / not-applicable (pending or not-included). */
+  evidenceState: "confirmed" | "missing" | "contradictory" | "not-applicable";
+  /** Strength of the evidence behind the fee bearer; separate from `classification`. */
+  evidenceConfidence: EvidenceConfidence;
+  /** Whether an execution-time sponsor trace could be used. Never a sponsor decision. */
+  traceAvailability: TraceAvailability;
+  /** Evidence actually consulted, each with scope, availability and block identity. */
+  evidence: EvidenceItem[];
+  /** Inconsistent observations that prevented a conclusion. */
+  conflicts: EvidenceConflict[];
+  /** Machine-readable explanation of the outcome and its limits. */
+  reasons: EvidenceReason[];
   feeBearer: "SPONSOR_VAULT" | "SENDER_ORDINARY_BALANCE" | "UNRESOLVED" | "NONE";
   valueWei: bigint;
   gasUsed: bigint;
   effectiveGasPriceWei: bigint;
   blockBaseFeeWei: bigint;
+  /** Actual gas expenditure = gasUsed × effectiveGasPrice (0 when no receipt was observed — not a confirmed zero). */
   totalFeeWei: bigint;
   baseFeeComponentWei: bigint;
   priorityFeeComponentWei: bigint;
@@ -148,7 +265,7 @@ export interface AttributeOptions {
  * the conservative evidence table (contradictions → unresolved, never guess).
  */
 export class ChallengeSponsorAdapter implements SponsorAdapter {
-  readonly id = "challenge-sponsor";
+  readonly id: string = "challenge-sponsor";
 
   supportsPayer(payer: Address): boolean {
     return (
@@ -217,7 +334,9 @@ export class ChallengeSponsorAdapter implements SponsorAdapter {
     if (senderPaidFullFee) {
       return { approved: false, source: "sender_balance_delta", contradictory: false };
     }
-    if (quotaUnchanged && !hasApprovalLog) {
+    // A declined call is paid by its sender, so an unchanged quota says
+    // nothing when the sender is seen to have paid nothing.
+    if (quotaUnchanged && !hasApprovalLog && !senderPaidZero) {
       return { approved: false, source: "challenge_quota_delta", contradictory: false };
     }
     if (
@@ -231,7 +350,12 @@ export class ChallengeSponsorAdapter implements SponsorAdapter {
     if (senderPaidZero && payerVaultDeltaWei !== 0n) {
       return { approved: true, source: "sender_balance_delta", contradictory: false };
     }
-    return { approved: null, source: "unresolved", contradictory: false };
+    return {
+      approved: null,
+      source: "unresolved",
+      // Sender paid nothing while the vault did not move: inconsistent, not merely missing.
+      contradictory: senderPaidZero && payerVaultDeltaWei === 0n,
+    };
   }
 
   identifyFeePayer(
@@ -275,42 +399,388 @@ export class ChallengeSponsorAdapter implements SponsorAdapter {
 
 export const challengeSponsorAdapter = new ChallengeSponsorAdapter();
 
+// ── Evidence collection (RPC) ───────────────────────────────────────────────
+
+export interface BlockIdentity {
+  number: bigint;
+  hash: Hex | null;
+  timestamp: bigint | null;
+}
+
 /**
- * Inspects a transaction hash on Pharos Atlantic Testnet and reconciles exact fee attribution
- * using the transaction body, receipt, block base fee, sender ordinary balances (N-1 vs N),
- * and SponsorRegistry vault balances (N-1 vs N).
+ * A before/after pair. A value is `null` when it could not be observed — it is
+ * never replaced by zero.
  */
-export async function attributeTransactionFee(
+export interface PairedObservation {
+  before: bigint | null;
+  after: bigint | null;
+  scope: EvidenceScope;
+  /** Error text when a read failed; absent when both values were observed. */
+  error?: string;
+}
+
+export interface AttributionEvidence {
+  txHash: Hex;
+  /** Raw transaction, or null when the queried node does not know it. */
+  tx: RawRpcTransaction | null;
+  receipt: RawRpcReceipt | null;
+  /** Containing block (the block the N-side observations are pinned to). */
+  block: (BlockIdentity & { baseFeePerGas: bigint }) | null;
+  approvalLog: DecodedSponsorEvents;
+  trace: {
+    availability: TraceAvailability;
+    /** Decision read from an interpretable sponsorWillPay frame; null otherwise. */
+    sponsorApproved: boolean | null;
+    detail?: string;
+  };
+  senderBalance: PairedObservation | null;
+  payerVault: PairedObservation | null;
+  policyQuota: PairedObservation | null;
+}
+
+export interface CollectEvidenceOptions extends AttributeOptions {
+  sponsorRegistry?: Address;
+  prePostSnapshot?: PrePostBalanceSnapshot;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** JSON-RPC -32601 anywhere in the cause chain means the node does not implement the method. */
+function isUnsupportedMethod(err: unknown): boolean {
+  for (
+    let e = err;
+    e && typeof e === "object";
+    e = (e as { cause?: unknown }).cause
+  ) {
+    if ((e as { code?: unknown }).code === -32601) return true;
+  }
+  return false;
+}
+
+/** Human-readable transport/RPC summary, e.g. `HTTP 403 · code -32012 · …`. */
+function describeRpcError(err: unknown): string {
+  let status: number | undefined;
+  let code: number | undefined;
+  for (
+    let e = err;
+    e && typeof e === "object";
+    e = (e as { cause?: unknown }).cause
+  ) {
+    const record = e as { status?: unknown; code?: unknown };
+    status ??= typeof record.status === "number" ? record.status : undefined;
+    code ??= typeof record.code === "number" ? record.code : undefined;
+  }
+  const head = err as {
+    details?: string;
+    shortMessage?: string;
+    message?: string;
+  } | null;
+  const text = (head?.details || head?.shortMessage || head?.message || String(err)).replace(/[.。]\s*$/, "");
+  return [
+    status !== undefined ? `HTTP ${status}` : null,
+    code !== undefined ? `code ${code}` : null,
+    text,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+interface TraceResponse {
+  sponsorWillPay?: {
+    to?: string;
+    input?: string;
+    output?: string;
+    error?: string;
+  };
+}
+
+const CANONICAL_TRUE = /^0x0{63}1$/i;
+const CANONICAL_FALSE = /^0x0{64}$/i;
+
+function readTraceFrame(
+  raw: TraceResponse | null,
+  payer: Address,
+): AttributionEvidence["trace"] {
+  const frame = raw?.sponsorWillPay;
+  if (
+    !frame ||
+    frame.to?.toLowerCase() !== payer.toLowerCase() ||
+    !frame.input?.toLowerCase().startsWith(INTERFACE_IDS.ISPONSOR)
+  ) {
+    return {
+      availability: "INCOMPLETE",
+      sponsorApproved: null,
+      detail: "trace returned without a sponsorWillPay frame for the payer",
+    };
+  }
+  if (frame.error) {
+    return {
+      availability: "AVAILABLE",
+      sponsorApproved: false,
+      detail: `sponsorWillPay frame reverted: ${frame.error}`,
+    };
+  }
+  if (CANONICAL_TRUE.test(frame.output ?? "")) {
+    return { availability: "AVAILABLE", sponsorApproved: true };
+  }
+  if (CANONICAL_FALSE.test(frame.output ?? "")) {
+    return { availability: "AVAILABLE", sponsorApproved: false };
+  }
+  return {
+    availability: "UNINTERPRETABLE",
+    sponsorApproved: null,
+    detail: "sponsorWillPay frame output is not a canonical bool",
+  };
+}
+
+/**
+ * Reads everything needed to attribute one transaction: the transaction and
+ * receipt, the containing block, sender/vault balances at N−1 and N, the
+ * payer's approval log, policy quota (snapshot or adapter archive reads) and —
+ * only for a reverted 0x53 transaction — an execution-time sponsor trace.
+ * Interpretation happens in {@link interpretAttributionEvidence}.
+ */
+export async function collectAttributionEvidence(
   client: PublicClient,
   txHash: Hex,
-  sponsorRegistry: Address = ATLANTIC_CONTRACTS.sponsorRegistry,
-  prePostSnapshot?: PrePostBalanceSnapshot,
-  options?: AttributeOptions,
-): Promise<FeeAttributionResult> {
-  const adapter: SponsorAdapter = options?.adapter ?? challengeSponsorAdapter;
-  const [rawTx, receipt] = await Promise.all([
+  options: CollectEvidenceOptions = {},
+): Promise<AttributionEvidence> {
+  const adapter = options.adapter ?? challengeSponsorAdapter;
+  const sponsorRegistry =
+    options.sponsorRegistry ?? ATLANTIC_CONTRACTS.sponsorRegistry;
+  const snapshot = options.prePostSnapshot;
+
+  const [tx, receipt] = await Promise.all([
     getRawTransactionByHash(client, txHash),
     getRawTransactionReceipt(client, txHash),
   ]);
+  if (!tx || !receipt) {
+    return {
+      txHash,
+      tx,
+      receipt,
+      block: null,
+      approvalLog: { hasApprovalLog: false, quotaReservedWei: null },
+      trace: { availability: "NOT_APPLICABLE", sponsorApproved: null },
+      senderBalance: null,
+      payerVault: null,
+      // A caller-supplied quota snapshot is echoed back unchanged (pre-1.1.9 behavior).
+      policyQuota: snapshot
+        ? {
+            before: snapshot.quotaBeforeWei ?? null,
+            after: snapshot.quotaAfterWei ?? null,
+            scope: "snapshot",
+          }
+        : null,
+    };
+  }
 
-  if (!rawTx || !receipt) {
-    // Known to the node but not yet mined is PENDING, not rejected.
-    const pending = Boolean(rawTx && !receipt);
+  const blockNumber = hexToBigInt(receipt.blockNumber);
+  const prevBlock = blockNumber > 0n ? blockNumber - 1n : 0n;
+  const isSponsored =
+    tx.type.toLowerCase() === SPONSORED_TX_TYPE_HEX.toLowerCase();
+  const sender = getAddress(tx.from);
+  const payer = tx.payer ? getAddress(tx.payer) : null;
+
+  const block = await client.getBlock({ blockNumber });
+  const readPair = async (
+    read: (blockNumber: bigint) => Promise<bigint>,
+  ): Promise<PairedObservation> => {
+    const settled = await Promise.allSettled([
+      read(prevBlock),
+      read(blockNumber),
+    ]);
+    const value = (r: PromiseSettledResult<bigint>) =>
+      r.status === "fulfilled" ? r.value : null;
+    const failed = settled.find((r) => r.status === "rejected") as
+      | PromiseRejectedResult
+      | undefined;
+    return {
+      before: value(settled[0]!),
+      after: value(settled[1]!),
+      scope: "block",
+      ...(failed ? { error: errorText(failed.reason) } : {}),
+    };
+  };
+
+  let senderBalance = await readPair((n) =>
+    client.getBalance({ address: sender, blockNumber: n }),
+  );
+  if (
+    (senderBalance.before === null || senderBalance.after === null) &&
+    snapshot?.senderBalanceBeforeWei !== undefined &&
+    snapshot?.senderBalanceAfterWei !== undefined
+  ) {
+    senderBalance = {
+      before: snapshot.senderBalanceBeforeWei,
+      after: snapshot.senderBalanceAfterWei,
+      scope: "snapshot",
+    };
+  }
+
+  const approvalLog: DecodedSponsorEvents =
+    isSponsored && payer
+      ? adapter.decodeSponsorEvents(receipt.logs, payer, sender)
+      : { hasApprovalLog: false, quotaReservedWei: null };
+
+  const payerVault =
+    isSponsored && payer
+      ? await readPair((n) =>
+          client.readContract({
+            address: sponsorRegistry,
+            abi: SPONSOR_REGISTRY_ABI,
+            functionName: "lockedBalanceOf",
+            args: [payer],
+            blockNumber: n,
+          }),
+        )
+      : null;
+
+  let policyQuota: PairedObservation | null = null;
+  let quotaBeforeWei = snapshot?.quotaBeforeWei ?? null;
+  let quotaAfterWei = snapshot?.quotaAfterWei ?? null;
+  let quotaScope: EvidenceScope = "snapshot";
+  if (
+    (quotaBeforeWei === null || quotaAfterWei === null) &&
+    options.adapter?.getQuotaSnapshot &&
+    isSponsored &&
+    payer
+  ) {
+    // Archive reads are best-effort; missing quota evidence degrades to
+    // log/delta heuristics or SPONSORED_UNRESOLVED in the interpreter.
+    try {
+      const read = await options.adapter.getQuotaSnapshot(
+        client,
+        payer,
+        sender,
+        blockNumber,
+        prevBlock,
+      );
+      quotaBeforeWei ??= read.quotaBeforeWei;
+      quotaAfterWei ??= read.quotaAfterWei;
+      quotaScope = "block";
+    } catch {
+      // reported as unavailable below
+    }
+  }
+  if (isSponsored) {
+    policyQuota = { before: quotaBeforeWei, after: quotaAfterWei, scope: quotaScope };
+  }
+
+  let trace: AttributionEvidence["trace"] = {
+    availability: "NOT_APPLICABLE",
+    sponsorApproved: null,
+  };
+  if (isSponsored && payer && hexToBigInt(receipt.status) !== 1n) {
+    try {
+      const raw = (await client.request({
+        method: "debug_traceTransaction",
+        params: [txHash, { tracer: "callTracer" }],
+      } as never)) as TraceResponse | null;
+      trace = readTraceFrame(raw, payer);
+    } catch (err) {
+      // A refused trace service (e.g. HTTP 403 on public endpoints) says
+      // nothing about the sponsor's decision: fall back to logs/deltas.
+      trace = {
+        availability: isUnsupportedMethod(err) ? "UNSUPPORTED" : "UNAVAILABLE",
+        sponsorApproved: null,
+        detail: describeRpcError(err),
+      };
+    }
+  }
+
+  return {
+    txHash,
+    tx,
+    receipt,
+    block: {
+      number: block.number,
+      hash: block.hash ?? null,
+      timestamp: block.timestamp ?? null,
+      baseFeePerGas: block.baseFeePerGas ?? 0n,
+    },
+    approvalLog,
+    trace,
+    senderBalance,
+    payerVault,
+    policyQuota,
+  };
+}
+
+// ── Evidence interpretation (pure) ──────────────────────────────────────────
+
+const pairDelta = (pair: PairedObservation | null): bigint | null =>
+  pair && pair.before !== null && pair.after !== null
+    ? pair.after - pair.before
+    : null;
+
+const weiText = (value: bigint | null): string =>
+  value === null ? "unavailable" : `${value} wei`;
+
+const deltaText = (value: bigint | null): string =>
+  value === null
+    ? "unavailable"
+    : `${value >= 0n ? "" : "−"}${(value < 0n ? -value : value).toString()} wei (${formatEther(value)} PROS)`;
+
+const TRACE_REASON: Record<Exclude<TraceAvailability, "AVAILABLE" | "NOT_APPLICABLE">, EvidenceReason> = {
+  UNAVAILABLE: "TRACE_UNAVAILABLE",
+  UNSUPPORTED: "TRACE_UNSUPPORTED",
+  INCOMPLETE: "TRACE_INCOMPLETE",
+  UNINTERPRETABLE: "TRACE_UNINTERPRETABLE",
+};
+
+/**
+ * Interprets collected evidence into a fee attribution. Pure: the same
+ * function runs on live RPC reads and on version-controlled fixtures, so an
+ * offline replay exercises exactly the logic used online.
+ */
+export function interpretAttributionEvidence(
+  evidence: AttributionEvidence,
+  adapter: SponsorAdapter = challengeSponsorAdapter,
+): FeeAttributionResult {
+  const { txHash, tx, receipt } = evidence;
+  if (!tx || !receipt) {
+    // Known to the node but not yet mined is PENDING. A transaction the node
+    // does not know is reported as not found — that is an observation about
+    // this node, not proof of why the transaction is absent.
+    const pending = Boolean(tx);
     return {
       txHash,
       explorerUrl: explorerTxUrl(txHash),
       classification: pending ? "PENDING_NOT_INCLUDED" : "REJECTED_NOT_INCLUDED",
-      txType: rawTx?.type ?? null,
+      txType: tx?.type ?? null,
       status: pending ? "pending" : "not_included",
       blockNumber: null,
       transactionIndex: null,
-      sender: rawTx?.from ? getAddress(rawTx.from) : null,
-      to: rawTx?.to ? getAddress(rawTx.to) : null,
-      payer: rawTx?.payer ? getAddress(rawTx.payer) : null,
-      sponsorApproved: pending ? null : false,
+      sender: tx?.from ? getAddress(tx.from) : null,
+      to: tx?.to ? getAddress(tx.to) : null,
+      payer: tx?.payer ? getAddress(tx.payer) : null,
+      sponsorApproved: null,
       sponsorDecisionSource: null,
+      evidenceState: "not-applicable",
+      evidenceConfidence: "UNRESOLVED",
+      traceAvailability: "NOT_APPLICABLE",
+      evidence: [
+        {
+          source: "receipt_status",
+          scope: "transaction",
+          availability: "UNAVAILABLE",
+          blockNumber: null,
+          blockHash: null,
+          interpretation: pending
+            ? "Transaction is known to the node but has no receipt yet."
+            : "Transaction and receipt are unknown to the queried node.",
+          limitation: pending
+            ? "Outcome unknown — proves neither approval nor decline."
+            : "Absence of a record on this node does not establish why (never propagated, dropped, or not yet seen); re-check by hash before concluding rejection.",
+        },
+      ],
+      conflicts: [],
+      reasons: [pending ? "TX_PENDING" : "TX_NOT_FOUND"],
       feeBearer: "NONE",
-      valueWei: rawTx?.value ? hexToBigInt(rawTx.value) : 0n,
+      valueWei: tx?.value ? hexToBigInt(tx.value) : 0n,
       gasUsed: 0n,
       effectiveGasPriceWei: 0n,
       blockBaseFeeWei: 0n,
@@ -320,33 +790,31 @@ export async function attributeTransactionFee(
       senderOrdinaryDeltaWei: null,
       payerVaultDeltaWei: null,
       quotaReservedWei: null,
-      quotaBeforeWei: prePostSnapshot?.quotaBeforeWei ?? null,
-      quotaAfterWei: prePostSnapshot?.quotaAfterWei ?? null,
+      quotaBeforeWei: evidence.policyQuota?.before ?? null,
+      quotaAfterWei: evidence.policyQuota?.after ?? null,
       reconciliationNotes: [
         pending
           ? "Transaction is known to the node but has no receipt yet (pending); outcome unknown — this proves neither approval nor decline."
-          : "Transaction was not included on-chain (rejected at admission/validation); zero fee charged and zero nonce increment.",
+          : "Transaction was not found on-chain by the queried node; no fee and no nonce increment are recorded. That alone does not prove a rejection — re-check the hash before treating it as failed.",
       ],
     };
   }
 
   const blockNumber = hexToBigInt(receipt.blockNumber);
-  const prevBlock = blockNumber > 0n ? blockNumber - 1n : 0n;
   const txIndex = Number(hexToBigInt(receipt.transactionIndex));
   const statusOk = hexToBigInt(receipt.status) === 1n;
   const isSponsored =
-    rawTx.type.toLowerCase() === SPONSORED_TX_TYPE_HEX.toLowerCase();
+    tx.type.toLowerCase() === SPONSORED_TX_TYPE_HEX.toLowerCase();
 
-  const sender = getAddress(rawTx.from);
-  const to = rawTx.to ? getAddress(rawTx.to) : null;
-  const payer = rawTx.payer ? getAddress(rawTx.payer) : null;
-  const valueWei = hexToBigInt(rawTx.value);
+  const sender = getAddress(tx.from);
+  const to = tx.to ? getAddress(tx.to) : null;
+  const payer = tx.payer ? getAddress(tx.payer) : null;
+  const valueWei = hexToBigInt(tx.value);
   const gasUsed = hexToBigInt(receipt.gasUsed);
   const effectiveGasPriceWei = hexToBigInt(receipt.effectiveGasPrice);
   const totalFeeWei = gasUsed * effectiveGasPriceWei;
 
-  const block = await client.getBlock({ blockNumber });
-  const blockBaseFeeWei = block.baseFeePerGas ?? 0n;
+  const blockBaseFeeWei = evidence.block?.baseFeePerGas ?? 0n;
   const priorityPerGas =
     effectiveGasPriceWei > blockBaseFeeWei
       ? effectiveGasPriceWei - blockBaseFeeWei
@@ -358,85 +826,11 @@ export async function attributeTransactionFee(
       : blockBaseFeeWei);
   const priorityFeeComponentWei = gasUsed * priorityPerGas;
 
-  // Query N-1 vs N balances (falling back to pre/post snapshot when historical state is pruned)
-  const [senderPrev, senderCurr] = await Promise.all([
-    client.getBalance({ address: sender, blockNumber: prevBlock }).catch(() => null),
-    client.getBalance({ address: sender, blockNumber }).catch(() => null),
-  ]);
-  let senderOrdinaryDeltaWei: bigint | null =
-    senderPrev !== null && senderCurr !== null ? senderCurr - senderPrev : null;
-  if (
-    senderOrdinaryDeltaWei === null &&
-    prePostSnapshot?.senderBalanceBeforeWei !== undefined &&
-    prePostSnapshot?.senderBalanceAfterWei !== undefined
-  ) {
-    senderOrdinaryDeltaWei =
-      prePostSnapshot.senderBalanceAfterWei -
-      prePostSnapshot.senderBalanceBeforeWei;
-  }
-
-  // Decode sponsor approval evidence via the adapter (persists on-chain even
-  // when the target body reverts).
-  let quotaReservedWei: bigint | null = null;
-  let hasPayerApprovalLog = false;
-  if (isSponsored && payer) {
-    const decoded = adapter.decodeSponsorEvents(receipt.logs, payer, sender);
-    hasPayerApprovalLog = decoded.hasApprovalLog;
-    quotaReservedWei = decoded.quotaReservedWei;
-  }
-
-  let payerVaultDeltaWei: bigint | null = null;
-  if (isSponsored && payer) {
-    const [vaultPrev, vaultCurr] = await Promise.all([
-      client
-        .readContract({
-          address: sponsorRegistry,
-          abi: SPONSOR_REGISTRY_ABI,
-          functionName: "lockedBalanceOf",
-          args: [payer],
-          blockNumber: prevBlock,
-        })
-        .catch(() => null),
-      client
-        .readContract({
-          address: sponsorRegistry,
-          abi: SPONSOR_REGISTRY_ABI,
-          functionName: "lockedBalanceOf",
-          args: [payer],
-          blockNumber,
-        })
-        .catch(() => null),
-    ]);
-    if (vaultPrev !== null && vaultCurr !== null) {
-      payerVaultDeltaWei = vaultCurr - vaultPrev;
-    }
-  }
-
-  let quotaBeforeWei = prePostSnapshot?.quotaBeforeWei ?? null;
-  let quotaAfterWei = prePostSnapshot?.quotaAfterWei ?? null;
-  // Optional archive reads via an explicitly supplied adapter only — the
-  // default path stays snapshot/log based for backward compatibility.
-  if (
-    (quotaBeforeWei === null || quotaAfterWei === null) &&
-    options?.adapter?.getQuotaSnapshot &&
-    isSponsored &&
-    payer
-  ) {
-    try {
-      const snap = await options.adapter.getQuotaSnapshot(
-        client,
-        payer,
-        sender,
-        blockNumber,
-        prevBlock,
-      );
-      quotaBeforeWei ??= snap.quotaBeforeWei;
-      quotaAfterWei ??= snap.quotaAfterWei;
-    } catch {
-      // Archive reads are best-effort; missing quota evidence degrades to
-      // log/delta heuristics or SPONSORED_UNRESOLVED below.
-    }
-  }
+  const { hasApprovalLog, quotaReservedWei } = evidence.approvalLog;
+  const senderOrdinaryDeltaWei = pairDelta(evidence.senderBalance);
+  const payerVaultDeltaWei = pairDelta(evidence.payerVault);
+  const quotaBeforeWei = evidence.policyQuota?.before ?? null;
+  const quotaAfterWei = evidence.policyQuota?.after ?? null;
   const quotaDecreased =
     quotaBeforeWei !== null &&
     quotaAfterWei !== null &&
@@ -446,57 +840,44 @@ export async function attributeTransactionFee(
     quotaAfterWei !== null &&
     quotaAfterWei === quotaBeforeWei;
 
+  const senderPaidFullFee =
+    senderOrdinaryDeltaWei !== null &&
+    totalFeeWei > 0n &&
+    senderOrdinaryDeltaWei === -totalFeeWei;
+  const senderPaidZero =
+    senderOrdinaryDeltaWei !== null &&
+    totalFeeWei > 0n &&
+    senderOrdinaryDeltaWei === 0n;
+  const vaultUnchanged = payerVaultDeltaWei === 0n;
+  const vaultDebited =
+    payerVaultDeltaWei !== null &&
+    totalFeeWei > 0n &&
+    -payerVaultDeltaWei >= totalFeeWei;
+
   // Distinguish SPONSORED_APP_REVERT (willPay returned true; sponsor paid gas)
   // from SPONSOR_DECLINED_SENDER_PAID (willPay returned false; included with status=0, sender paid gas!)
   // Priority: 1) debug_traceTransaction sponsorWillPay frame, 2) QuotaReserved log,
   // 3) ChallengeSponsor quota delta, 4) sender balance delta, 5) unchanged vault delta,
   // 6) SPONSORED_UNRESOLVED (never guess when evidence is missing).
+  // Transaction-specific evidence (trace, log) wins outright. Snapshot/block
+  // deltas are aggregates that can include OTHER same-block transactions, so
+  // contradictory deltas degrade to SPONSORED_UNRESOLVED instead of guessing.
   let sponsorApproved: boolean | null = null;
   let sponsorDecisionSource: SponsorDecisionSource = null;
-  let contradictoryEvidence = false;
+  let adapterContradictory = false;
 
   if (isSponsored) {
     if (statusOk) {
       sponsorApproved = true;
       sponsorDecisionSource = "successful_0x53_receipt";
     } else {
-      // 1) Try node callTracer debug_traceTransaction (exact execution-time sponsorWillPay frame)
-      if (payer) {
-        try {
-          const trace = (await client.request({
-            method: "debug_traceTransaction",
-            params: [txHash, { tracer: "callTracer" }],
-          } as never)) as {
-            sponsorWillPay?: {
-              to?: string;
-              input?: string;
-              output?: string;
-              error?: string;
-            };
-          } | null;
-          const frame = trace?.sponsorWillPay;
-          if (
-            frame?.to?.toLowerCase() === payer.toLowerCase() &&
-            frame.input?.toLowerCase().startsWith("0x1e0cf379")
-          ) {
-            sponsorApproved =
-              !frame.error && /^0x0{63}1$/i.test(frame.output ?? "");
-            sponsorDecisionSource = "debug_trace";
-          }
-        } catch {
-          // Public RPCs may disable debug_traceTransaction; fall back to logs/deltas
-        }
+      if (evidence.trace.availability === "AVAILABLE") {
+        sponsorApproved = evidence.trace.sponsorApproved;
+        sponsorDecisionSource = "debug_trace";
       }
-
-      // 2) Fallback heuristics when debug_traceTransaction is unavailable.
-      // Primary evidence (trace, QuotaReserved log) wins outright. Snapshot/block
-      // deltas are aggregates that can include OTHER same-block transactions, so
-      // contradictory deltas degrade to SPONSORED_UNRESOLVED instead of guessing:
-      //   - quota decreased AND sender paid the full fee  -> contradiction
-      //   - sender paid zero AND vault unchanged          -> contradiction
       if (sponsorApproved === null) {
         const decision = adapter.identifyApproval({
-          hasApprovalLog: hasPayerApprovalLog,
+          hasApprovalLog,
           quotaDecreased,
           quotaUnchanged,
           senderOrdinaryDeltaWei,
@@ -505,10 +886,42 @@ export async function attributeTransactionFee(
         });
         sponsorApproved = decision.approved;
         sponsorDecisionSource = decision.source;
-        if (decision.contradictory) contradictoryEvidence = true;
+        adapterContradictory = decision.contradictory;
       }
     }
   }
+
+  // Contradictions are detected from the observations themselves so that a
+  // custom adapter cannot hide one; they only matter when nothing decided.
+  const contradictions: Array<{ conflict: EvidenceConflict; note: string }> = [];
+  if (sponsorApproved === null && quotaDecreased && senderPaidFullFee) {
+    contradictions.push({
+      conflict: {
+        sources: ["policy_quota", "sender_balance"],
+        detail:
+          "Policy quota decreased across the observation window while the sender's ordinary balance also fell by exactly this tx's fee.",
+      },
+      note: "Contradictory evidence: quota decreased but sender also paid the full fee (snapshot likely spans a concurrent transaction); refusing to guess.",
+    });
+  }
+  if (sponsorApproved === null && senderPaidZero && vaultUnchanged && !hasApprovalLog) {
+    contradictions.push({
+      conflict: {
+        sources: ["sender_balance", "sponsor_vault"],
+        detail:
+          "Sender paid zero gas while the sponsor vault balance is unchanged across the block.",
+      },
+      note: "Contradictory evidence: sender paid zero gas but the sponsor vault balance is unchanged (settlement may be deferred, capped, or offset by a top-up); refusing to guess.",
+    });
+  }
+  if (adapterContradictory && contradictions.length === 0) {
+    contradictions.push({
+      conflict: { detail: "The active sponsor adapter reported contradictory evidence." },
+      note: "Contradictory evidence reported by the sponsor adapter; refusing to guess.",
+    });
+  }
+  const conflicts = contradictions.map((c) => c.conflict);
+  const contradictoryEvidence = contradictions.length > 0;
 
   const classification: FeeClassification = !isSponsored
     ? "SELF_PAID_DIRECT"
@@ -523,12 +936,157 @@ export async function attributeTransactionFee(
   const feeBearer: FeeAttributionResult["feeBearer"] =
     adapter.identifyFeePayer(classification);
 
-  const notes: string[] = [];
-  if (contradictoryEvidence) {
-    notes.push(
-      "Contradictory evidence: quota decreased but sender also paid the full fee (snapshot likely spans a concurrent transaction); refusing to guess.",
-    );
+  // Confidence reflects the evidence actually collected: transaction-specific
+  // sources confirm; otherwise count independent block/snapshot observations
+  // that agree with the decision.
+  const agreeing = sponsorApproved
+    ? [quotaDecreased, senderPaidZero, vaultDebited].filter(Boolean).length
+    : [quotaUnchanged, senderPaidFullFee, vaultUnchanged].filter(Boolean).length;
+  const evidenceConfidence: EvidenceConfidence =
+    !isSponsored || statusOk
+      ? "CONFIRMED"
+      : sponsorApproved === null || contradictoryEvidence
+        ? "UNRESOLVED"
+        : sponsorDecisionSource === "payer_approval_log" ||
+            sponsorDecisionSource === "debug_trace"
+          ? "CONFIRMED"
+          : agreeing >= 2
+            ? "CORROBORATED"
+            : "INFERRED";
+
+  const reasons = new Set<EvidenceReason>();
+  if (!isSponsored) reasons.add("TYPE_NOT_SPONSORED");
+  if (isSponsored && statusOk) reasons.add("RECEIPT_SUCCESS");
+  if (hasApprovalLog) reasons.add("PAYER_APPROVAL_LOG");
+  if (sponsorDecisionSource === "debug_trace") reasons.add("TRACE_SPONSOR_WILL_PAY");
+  if (senderPaidFullFee) reasons.add("SENDER_PAID_FULL_FEE");
+  if (senderPaidZero) reasons.add("SENDER_PAID_ZERO");
+  if (vaultDebited) reasons.add("VAULT_DEBITED");
+  if (vaultUnchanged) reasons.add("VAULT_UNCHANGED");
+  if (quotaDecreased) reasons.add("QUOTA_DECREASED");
+  if (quotaUnchanged) reasons.add("QUOTA_UNCHANGED");
+  if (isSponsored && senderOrdinaryDeltaWei === null) {
+    reasons.add("SENDER_BALANCE_UNAVAILABLE");
   }
+  if (isSponsored && payerVaultDeltaWei === null) reasons.add("VAULT_BALANCE_UNAVAILABLE");
+  if (isSponsored && (quotaBeforeWei === null || quotaAfterWei === null)) {
+    reasons.add("POLICY_QUOTA_UNAVAILABLE");
+  }
+  if (evidence.trace.availability !== "AVAILABLE" && evidence.trace.availability !== "NOT_APPLICABLE") {
+    reasons.add(TRACE_REASON[evidence.trace.availability]);
+  }
+  if (contradictoryEvidence) reasons.add("EVIDENCE_CONTRADICTORY");
+  else if (isSponsored && !statusOk && sponsorApproved === null) reasons.add("EVIDENCE_MISSING");
+
+  const blockId = {
+    blockNumber: evidence.block?.number ?? blockNumber,
+    blockHash: evidence.block?.hash ?? null,
+  };
+  const blockAggregate =
+    "Block-level aggregate: other activity of the same account in blocks N−1/N is included.";
+  const snapshotNote =
+    "Caller-supplied pre/post snapshot; a concurrent transaction may fall inside the window.";
+  const windowLimitation = (pair: PairedObservation | null): string | undefined =>
+    pair?.scope === "snapshot" ? snapshotNote : blockAggregate;
+  const evidenceItems: EvidenceItem[] = [
+    {
+      source: "transaction_type",
+      scope: "transaction",
+      availability: "AVAILABLE",
+      ...blockId,
+      interpretation: isSponsored
+        ? `Type ${tx.type} sponsored transaction; payer ${payer ?? "unknown"}.`
+        : `Non-sponsored transaction (type ${tx.type}); the sender pays gas from its ordinary balance.`,
+    },
+    {
+      source: "receipt_status",
+      scope: "transaction",
+      availability: "AVAILABLE",
+      ...blockId,
+      interpretation: statusOk
+        ? "Receipt status 0x1: execution succeeded."
+        : "Receipt status 0x0: execution reverted. Status alone cannot separate a sponsor decline from an application revert.",
+    },
+  ];
+  if (isSponsored && payer) {
+    evidenceItems.push({
+      source: "payer_approval_log",
+      scope: "transaction",
+      availability: "AVAILABLE",
+      ...blockId,
+      interpretation: hasApprovalLog
+        ? `QuotaReserved event from the payer for this sender in this receipt: reserved ${weiText(quotaReservedWei)}.`
+        : "No QuotaReserved event from the payer for this sender in this receipt.",
+      limitation: hasApprovalLog
+        ? undefined
+        : "Absence is only informative for payers that emit QuotaReserved on approval (decoded by the active sponsor adapter).",
+    });
+    if (evidence.trace.availability !== "NOT_APPLICABLE") {
+      evidenceItems.push({
+        source: "debug_trace",
+        scope: "transaction",
+        availability: evidence.trace.availability === "AVAILABLE" ? "AVAILABLE" : "UNAVAILABLE",
+        ...blockId,
+        interpretation:
+          evidence.trace.availability === "AVAILABLE"
+            ? `sponsorWillPay frame for the payer: ${sponsorApproved ? "approved" : "declined"}.`
+            : `Execution-time trace not usable (${evidence.trace.availability.toLowerCase()}).`,
+        limitation:
+          evidence.trace.availability === "AVAILABLE"
+            ? undefined
+            : `${evidence.trace.detail ?? "trace service did not answer"}. Not a sponsor decision; other evidence is used instead.`,
+      });
+    }
+    if (evidence.policyQuota) {
+      evidenceItems.push({
+        source: "policy_quota",
+        scope: evidence.policyQuota.scope,
+        availability:
+          quotaBeforeWei !== null && quotaAfterWei !== null ? "AVAILABLE" : "UNAVAILABLE",
+        ...blockId,
+        interpretation:
+          quotaBeforeWei !== null && quotaAfterWei !== null
+            ? `Policy quota remainingBudgetWei before → after: ${quotaBeforeWei} → ${quotaAfterWei} wei (delta ${(quotaAfterWei - quotaBeforeWei).toString()} wei).`
+            : "Policy quota before/after not observed.",
+        limitation:
+          quotaBeforeWei !== null && quotaAfterWei !== null
+            ? windowLimitation(evidence.policyQuota)
+            : "No pre/post quota snapshot was supplied and no adapter archive read was available.",
+      });
+    }
+  }
+  if (evidence.senderBalance) {
+    evidenceItems.push({
+      source: "sender_balance",
+      scope: evidence.senderBalance.scope,
+      availability: senderOrdinaryDeltaWei === null ? "UNAVAILABLE" : "AVAILABLE",
+      ...blockId,
+      interpretation:
+        senderOrdinaryDeltaWei === null
+          ? `Sender ordinary balance before → after not observed (${evidence.senderBalance.error ?? "no snapshot"}).`
+          : `Sender ordinary balance before → after: ${weiText(evidence.senderBalance.before)} → ${weiText(evidence.senderBalance.after)}; delta ${deltaText(senderOrdinaryDeltaWei)}.`,
+      limitation:
+        senderOrdinaryDeltaWei === null
+          ? undefined
+          : windowLimitation(evidence.senderBalance),
+    });
+  }
+  if (evidence.payerVault) {
+    evidenceItems.push({
+      source: "sponsor_vault",
+      scope: "block",
+      availability: payerVaultDeltaWei === null ? "UNAVAILABLE" : "AVAILABLE",
+      ...blockId,
+      interpretation:
+        payerVaultDeltaWei === null
+          ? `Sponsor vault locked balance before → after not observed (${evidence.payerVault.error ?? "unavailable"}).`
+          : `Sponsor vault locked balance N−1 → N: ${weiText(evidence.payerVault.before)} → ${weiText(evidence.payerVault.after)}; delta ${deltaText(payerVaultDeltaWei)}.`,
+      limitation:
+        payerVaultDeltaWei === null ? undefined : blockAggregate,
+    });
+  }
+
+  const notes: string[] = contradictions.map((c) => c.note);
   if (isSponsored) {
     if (classification === "SPONSORED_UNRESOLVED") {
       notes.push(
@@ -598,7 +1156,7 @@ export async function attributeTransactionFee(
     }
   } else {
     notes.push(
-      `Non-sponsored tx (type=${rawTx.type}): sender ${sender} paid ${formatEther(totalFeeWei)} PROS gas directly from ordinary balance.`,
+      `Non-sponsored tx (type=${tx.type}): sender ${sender} paid ${formatEther(totalFeeWei)} PROS gas directly from ordinary balance.`,
     );
     if (senderOrdinaryDeltaWei !== null) {
       const expected = -(totalFeeWei + (statusOk ? valueWei : 0n));
@@ -614,7 +1172,7 @@ export async function attributeTransactionFee(
     txHash,
     explorerUrl: explorerTxUrl(txHash),
     classification,
-    txType: rawTx.type,
+    txType: tx.type,
     status: statusOk ? "success" : "reverted",
     blockNumber,
     transactionIndex: txIndex,
@@ -623,6 +1181,20 @@ export async function attributeTransactionFee(
     payer,
     sponsorApproved,
     sponsorDecisionSource,
+    evidenceState: !isSponsored
+      ? "confirmed"
+      : statusOk
+        ? "confirmed"
+        : contradictoryEvidence
+          ? "contradictory"
+          : sponsorApproved === null
+            ? "missing"
+            : "confirmed",
+    evidenceConfidence,
+    traceAvailability: evidence.trace.availability,
+    evidence: evidenceItems,
+    conflicts,
+    reasons: [...reasons],
     feeBearer,
     valueWei,
     gasUsed,
@@ -638,4 +1210,26 @@ export async function attributeTransactionFee(
     quotaAfterWei,
     reconciliationNotes: notes,
   };
+}
+
+/**
+ * Inspects a transaction hash on Pharos Atlantic Testnet and reconciles exact fee attribution
+ * using the transaction body, receipt, block base fee, sender ordinary balances (N-1 vs N),
+ * and SponsorRegistry vault balances (N-1 vs N). Collects evidence with
+ * {@link collectAttributionEvidence} and interprets it with
+ * {@link interpretAttributionEvidence}.
+ */
+export async function attributeTransactionFee(
+  client: PublicClient,
+  txHash: Hex,
+  sponsorRegistry: Address = ATLANTIC_CONTRACTS.sponsorRegistry,
+  prePostSnapshot?: PrePostBalanceSnapshot,
+  options?: AttributeOptions,
+): Promise<FeeAttributionResult> {
+  const evidence = await collectAttributionEvidence(client, txHash, {
+    ...options,
+    sponsorRegistry,
+    prePostSnapshot,
+  });
+  return interpretAttributionEvidence(evidence, options?.adapter);
 }

@@ -1,0 +1,27 @@
+# Public 32-byte values that appear in the evidence without a key that identifies them.
+# Reviewed by hand on 12 Dec 2026. `npm run secret-scan` accepts exactly these values and
+# none other: a new 32-byte literal in the evidence fails the scan until it is reviewed here.
+# Each line: <value>  # where it comes from and why it is public.
+
+0xa47a8b7b2a78f6cd194faefac22bcd1462ec21732c13dc3be87a62bebeaf63b8  # B1 r: signature component of a sent transaction (public on-chain)
+0x7b463ec624a0ac4ac38ad110ae20511766ad96340865aff333bf9b0af88e1bea  # B1 s: signature component of a sent transaction (public on-chain)
+0x560bd5006454df99bff343b0bb073c04402e25f3ca62f5f624d9cf62f596577e  # B4 r: signature component of a sent transaction (public on-chain)
+0x33d8fdc0dbf06a8515a4465079edb6cbe8212dde6da2133196d7f085341c1e9a  # B4 s: signature component of a sent transaction (public on-chain)
+0xa331599248fa3e2686c80263df5f21c674594936ec191b1e5de547c77d979f72  # A1 r: signature component of a sent transaction (public on-chain)
+0x29b0c4067cc78a8a5e8a6bd80b7734ea0ef5c37b718233790ee9fd7356b981a2  # A1 s: signature component of a sent transaction (public on-chain)
+0x0000000000000000000000006b176265ad5e7c71e1f5ca777aecdf1402d8a8bf  # A1 payerData: the 32-byte word carrying the claimed identity address 6b176265ad5e7c71e1f5ca777aecdf1402d8a8bf
+0xd4c7ca6b2163c3759fcc835818e3e52a247e03cc23b0e1c5eb4a7a4139c1c665  # A2 r: signature component of a sent transaction (public on-chain)
+0x505b6b8871dddbaf8da47ccc15e9102307cd28b11827d0536e625f6f80f50cb0  # A2 s: signature component of a sent transaction (public on-chain)
+0x465fba28b4f4362a15474e9c37007b0ca4e4d9ce2d76465f0cfd45b5cd77f3d3  # B2 r: signature component of a sent transaction (public on-chain)
+0x4ce61cd3b67beca030d8db92dfb0335485e6a50bd40226f3c7aa9cbf40f3b291  # B2 s: signature component of a sent transaction (public on-chain)
+0xc6d04bccd51c460d9866dc8bd1fa73b48a170aa32c6c01f47169025fe64f35bb  # B3 r: signature component of a sent transaction (public on-chain)
+0x52430a19827cb894473fa3016a0161f49d262cc9621e1f0c721ab0c9a454fe5e  # B3 s: signature component of a sent transaction (public on-chain)
+0x4efe7c07b1c032b2c32c584cfba83ea44201aebdfc312825258a9961cceba599  # B1 log 0 topic 0: event topic of an emitted log (public on-chain)
+0x0000000000000000000000006b176265ad5e7c71e1f5ca777aecdf1402d8a8bf  # B1 log 0 topic 1: event topic of an emitted log (public on-chain)
+0x000000000000000000000000000000000000000000000000000000000000000a  # B1 log 0 topic 2: event topic of an emitted log (public on-chain)
+0x4efe7c07b1c032b2c32c584cfba83ea44201aebdfc312825258a9961cceba599  # B4 log 0 topic 0: event topic of an emitted log (public on-chain)
+0x000000000000000000000000795f5bb699f7248d5adb818b152543be7ecceb2b  # B4 log 0 topic 1: event topic of an emitted log (public on-chain)
+0x0000000000000000000000000000000000000000000000000000000000000003  # B4 log 0 topic 2: event topic of an emitted log (public on-chain)
+0x4efe7c07b1c032b2c32c584cfba83ea44201aebdfc312825258a9961cceba599  # B2 log 0 topic 0: event topic of an emitted log (public on-chain)
+0x0000000000000000000000006b176265ad5e7c71e1f5ca777aecdf1402d8a8bf  # B2 log 0 topic 1: event topic of an emitted log (public on-chain)
+0x000000000000000000000000000000000000000000000000000000000000000b  # B2 log 0 topic 2: event topic of an emitted log (public on-chain)

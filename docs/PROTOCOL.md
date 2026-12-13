@@ -82,9 +82,11 @@ preview the same identity semantics.
   including both digests and sender/payer recovery.
 - `ChallengeSponsor` ABI surface (decision enum order, `QuotaReserved`,
   `remainingBudgetWei`, `checkPayment`) matches the starter-kit contract
-  source; selector `0x1e0cf379` verified at encode time and on-chain.
-- Six live Atlantic transactions (produced by v1.1.0, see
-  [VERIFICATION.md](./VERIFICATION.md)) re-attribute correctly with v1.1.8 code.
+  source; selector `0x1e0cf379` is asserted at encode time, and earlier
+  releases checked it against the on-chain contract.
+- Six Atlantic transactions produced by v1.1.0 (see
+  [VERIFICATION.md](./VERIFICATION.md)) are re-verified by v1.1.9 with
+  `npm run verify-historical`, online and offline.
 
 ## Version lineage (evidence-relevant changes only)
 
@@ -99,3 +101,4 @@ preview the same identity semantics.
 | v1.1.6 | Receipt polling through errors, attribution isolation, identity-spoof example script | None on proof cases |
 | v1.1.7 | README/proof docs, composition example | None |
 | v1.1.8 | Nonce manager, SponsorAdapter refactor (backward compatible), broadcast acceptance states, RPC-failure hardening, judge-demo, `--confirm-live` gate, 74 tests | None on proof cases (re-verified) |
+| v1.1.9 | `verify-historical` (online and `--offline`), evidence confidence, assertion-driven statuses, submission/inclusion/execution fields, protected-output guard, missing-is-not-zero fixes, 148 tests | None on proof cases: all six re-verified PASS, online and offline. v1.1.0 files unchanged (checksummed) |

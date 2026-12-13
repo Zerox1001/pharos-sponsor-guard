@@ -232,7 +232,8 @@ export async function runPreflightGuard(
       nonceSource: nonceResolution.source,
       pendingSupported: nonceResolution.pendingSupported,
       txNonce: tx.nonce.toString(),
-      ordinaryBalanceWei: (senderBalance ?? 0n).toString(),
+      // "unknown" when the balance could not be read: never a stand-in zero.
+      ordinaryBalanceWei: senderBalance?.toString() ?? "unknown",
       hasDelegationCode: isDelegated,
     },
   });
@@ -240,7 +241,7 @@ export async function runPreflightGuard(
   // ── 3. SponsorRegistry Vault Eligibility ─────────────────────────────────
   const [payerCode, lockedBalance, withdrawal, registryPaused, vaultMaxGasPrice] =
     await Promise.all([
-      client.getCode({ address: payer }),
+      client.getCode({ address: payer }).catch(() => null),
       client
         .readContract({
           address: sponsorRegistry,
@@ -274,6 +275,8 @@ export async function runPreflightGuard(
         .catch(() => null),
     ]);
 
+  // `null` means the code could not be read: that is not evidence of an EOA.
+  const payerCodeUnavailable = payerCode === null;
   const payerKind: "EOA" | "CONTRACT" =
     payerCode && payerCode !== "0x" ? "CONTRACT" : "EOA";
 
@@ -363,7 +366,16 @@ export async function runPreflightGuard(
   });
 
   // ── 4. Payer Authorization (EOA ECDSA vs Contract willPay) ───────────────
-  if (payerKind === "EOA") {
+  if (payerCodeUnavailable) {
+    checks.push({
+      id: "payer_auth",
+      label: "Payer Authorization",
+      severity: "FAIL",
+      summary:
+        "payer code unavailable from RPC (cannot select the EOA-signature or contract willPay check) — default-deny",
+      details: { simulationUnavailable: true },
+    });
+  } else if (payerKind === "EOA") {
     try {
       const recovered = await recoverEoaPayer(tx, sender);
       if (recovered.toLowerCase() === payer.toLowerCase()) {
@@ -455,11 +467,20 @@ export async function runPreflightGuard(
           });
         }
       } catch (err) {
+        // A revert is the sponsor contract's answer; a transport/RPC failure is
+        // not. Both FAIL closed, but only a revert may be reported as the
+        // sponsor's decision (same distinction as the body simulation below).
+        const reverted =
+          findRevertHexData(err) !== null ||
+          /revert/i.test(extractRevertReason(err));
         checks.push({
           id: "payer_auth",
           label: "Contract Payer willPay(PaymentContext)",
           severity: "FAIL",
-          summary: `willPay reverted during simulation: ${extractRevertReason(err)}`,
+          summary: reverted
+            ? `willPay reverted during simulation: ${extractRevertReason(err)}`
+            : `willPay simulation unavailable (RPC/transport error, not a sponsor decision): ${extractRevertReason(err)} — default-deny`,
+          ...(reverted ? {} : { details: { simulationUnavailable: true } }),
         });
       }
     }

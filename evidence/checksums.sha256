@@ -1,0 +1,10 @@
+# SHA-256 of evidence files, computed over CRLF->LF-normalized content so each
+# value is identical on any OS and for any git autocrlf setting.
+# Checked by `npm run verify-historical` (online and --offline) and by the test
+# suite. The first three files are the immutable v1.1.0 evidence; the last two
+# are the manifest and the fixture that the keyless verification runs on.
+3c5c9f6d39d8a46b64aecbc9b8597b0e0e495cf5c7d0d70d5a94a4799920f620  SUBMISSION_PROOF.md
+2d20ee100b7fb5c4a9db95524a6dcf7e71bd0506bf3422d9676fe0c9df3f8d90  reports/verification-report.json
+4d54da5752048a9636f1cf1b1c441fc3585334b69ea01222a600b22c1d668007  reports/verification-report.md
+ee0349dc99d5295d115df442e5c854b3f8e860e1bb7155f7c89d9a4ade647248  evidence/historical-manifest.json
+e4b711fe7ea795f2a43572a51a43fb3e6f8e861e1f8860a602ed442a39eee0f5  evidence/chain-evidence.json

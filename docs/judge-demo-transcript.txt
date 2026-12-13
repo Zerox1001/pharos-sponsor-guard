@@ -1,0 +1,40 @@
+pharos-sponsor-guard — JUDGE DEMO (offline: no keys, no RPC, no transactions)
+
+[CONCEPT] 1. Sponsorship authorization and execution are separate events.
+            The sponsor's willPay answer comes first; the target call runs only if it approved.
+            A declined request and an approved request whose target reverts both end with
+            receipt status 0x0. The receipt alone cannot tell them apart — the fee payer can.
+
+[SIMULATED] 2. Sponsored success preflight: verdict=ALLOW (expected ALLOW)
+[SIMULATED] 3a. Sponsor-rejection preflight: verdict=BLOCK, payer_auth="Sponsor contract explicitly returned false [policy checkPayment=InsufficientBudget, reserve=0 PROS, remaining=0 PROS]"
+[SIMULATED] 3b. App-revert preflight: verdict=BLOCK, body="REVERT-DRAIN RISK: Target call reverts (ZeroInput()). On Pharos 0x53, an include…"
+
+[SIMULATED] 4a. Attribution (approved+reverted): classification=SPONSORED_APP_REVERT, feeBearer=SPONSOR_VAULT, senderDelta=0 PROS, gasCharged=0.000034266 PROS, quotaReserved=0.00033 PROS (expected SPONSORED_APP_REVERT / SPONSOR_VAULT / 0)
+[SIMULATED] 4b. Attribution (declined): classification=SPONSOR_DECLINED_SENDER_PAID, feeBearer=SENDER_ORDINARY_BALANCE, gasCharged=0.000034266 PROS, quotaReserved=0 PROS (no log), quotaBefore=0.02 PROS, quotaAfter=0.02 PROS (expected SPONSOR_DECLINED_SENDER_PAID / SENDER_ORDINARY_BALANCE / unchanged)
+[HISTORICAL] 4c. A2 vs B2 fee liability — v1.1.0 on-chain evidence, replayed offline from evidence/chain-evidence.json
+               A2 status 0x0  SPONSOR_DECLINED_SENDER_PAID sender paid 0.000027399 PROS     quota consumed 0 PROS  (evidence CORROBORATED)
+               B2 status 0x0  SPONSORED_APP_REVERT       sponsor paid 0.000034233 PROS     quota consumed 0.00033 PROS  (evidence CONFIRMED)
+               Same receipt status. Different fee payer. Different quota outcome.
+
+[HISTORICAL] 5. Policy quota reserved vs actual gas expenditure (B2)
+            Reserved upfront by the sponsor policy: gasLimit × maxFeePerGas = 150000 × 2200000000 wei = 0.00033 PROS
+            Actually spent on gas:                   gasUsed × effectiveGasPrice = 34233 × 1000000000 wei = 0.000034233 PROS
+            Reserved is about 9.639x the gas spent for this transaction — a property of this tx, not a protocol constant.
+
+[HISTORICAL] 6. Account B control (a control, not a boundary): 0x47e53cba8cc22b1080db5e799b954118589a2fccf4a65af806084b6739b44987
+               SPONSORED_SUCCESS, sender balance delta 0 PROS, quota 0.00934 -> 0.00901 PROS (evidence CONFIRMED)
+               Explorer: https://atlantic.pharosscan.xyz/tx/0x47e53cba8cc22b1080db5e799b954118589a2fccf4a65af806084b6739b44987 — see SUBMISSION_PROOF.md
+
+[SIMULATED] 7. Sponsor-pool monitoring: [WARNING] ChallengeSponsor — locked 409.997739335 PROS, 9.997739335 PROS above the 400 PROS water level (mocked reads)
+
+[READ-ONLY] 8. Historical replay: npm run verify-historical re-verifies all six historical
+               transactions against the chain (keyless, no quota spent);
+               npm run verify-historical -- --offline replays evidence/chain-evidence.json through the same code.
+               Neither is executed by this offline demo.
+
+9. Reusable SDK: runPreflightGuard (predictable-failure check before broadcast) - guardedSend (gate, send,
+                 lifecycle) - attributeTransactionFee (who paid, with evidence confidence) - snapshotSponsorPools
+                 (vault health). Preflight detects predictable sponsorship risks under simulated state; it
+                 cannot guarantee inclusion or execution.
+
+Judge demo complete: all simulated scenarios passed. No transactions were broadcast.

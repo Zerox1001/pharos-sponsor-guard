@@ -8,14 +8,58 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24", "26"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: "22"
-          cache: "npm"
+          node-version: ${{ matrix.node }}
+          cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: npm run coverage
       - run: npm run build
-      - run: node dist/cli.js secret-scan
+      - run: npm run judge-demo
+      - run: npm run demo
+      - run: npm run verify-historical -- --offline
+
+      # Generated reports must never overwrite the v1.1.0 evidence.
+      - name: Historical evidence is byte-identical after the run
+        run: |
+          node dist/cli.js verify-historical --offline --out-json /tmp/hv.json --out-md /tmp/hv.md
+          git diff --exit-code -- SUBMISSION_PROOF.md reports/verification-report.json reports/verification-report.md evidence/
+
+      - name: Secret scan
+        run: node dist/cli.js secret-scan
+
+      - name: The npm tarball holds only what a consumer needs
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e '
+            const files = require("./pack.json")[0].files.map((f) => f.path);
+            console.log(files.join("\n"));
+            const bad = files.filter((f) => /^(tests|src|examples|reports|\.github)\//.test(f) || /(^|\/)\.env/.test(f));
+            const needed = ["dist/cli.js", "dist/index.js", "evidence/historical-manifest.json", "evidence/chain-evidence.json", "evidence/checksums.sha256"];
+            const missing = needed.filter((f) => !files.includes(f));
+            if (bad.length || missing.length) {
+              console.error("Unexpected:", bad, "Missing:", missing);
+              process.exit(1);
+            }
+          '
+
+      - name: A consumer can install the tarball and use it
+        run: |
+          npm pack
+          mkdir -p /tmp/consumer && cd /tmp/consumer
+          npm init -y >/dev/null
+          npm install "$GITHUB_WORKSPACE"/pharos-sponsor-guard-*.tgz
+          npx pharos-sponsor-guard --version
+          npx pharos-sponsor-guard verify-historical --offline --out-json hv.json --out-md hv.md
+          node --input-type=module -e '
+            const sdk = await import("pharos-sponsor-guard");
+            if (typeof sdk.runPreflightGuard !== "function" || typeof sdk.attributeTransactionFee !== "function") process.exit(1);
+            console.log("sdk exports:", Object.keys(sdk).length);
+          '

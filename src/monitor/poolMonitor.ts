@@ -3,6 +3,7 @@ import {
   formatGwei,
   getAddress,
   type Address,
+  type Hex,
   type PublicClient,
 } from "viem";
 import { BASE_SPONSOR_ABI, SPONSOR_REGISTRY_ABI } from "../protocol/abis.js";
@@ -47,6 +48,8 @@ export function computeVaultWaterLevel(
 export interface SponsorPoolSnapshot {
   timestamp: string;
   blockNumber: bigint;
+  /** Hash of `blockNumber`; every registry read of this snapshot was taken at that block. */
+  blockHash?: Hex | null;
   baseFeePerGasWei: bigint;
   sponsorRegistry: Address;
   registryPaused: boolean | null;
@@ -54,8 +57,12 @@ export interface SponsorPoolSnapshot {
   sponsor: Address;
   label?: string;
   payerKind: "EOA" | "CONTRACT";
+  /** True when the sponsor's code could not be read: `payerKind` is then unverified. */
+  payerKindUnverified?: boolean;
   sponsorOwner: Address | null;
   lockedBalanceWei: bigint;
+  /** True when lockedBalanceOf could not be read: `lockedBalanceWei` is then a 0 placeholder, not an observation. */
+  lockedBalanceUnknown?: boolean;
   vaultMaxGasPriceWei: bigint | null;
   /** Minimum locked balance required by SponsorRegistry (waterLevelGasUnits * vaultMaxGasPriceWei). */
   waterLevelWei: bigint | null;
@@ -103,13 +110,16 @@ export async function snapshotSponsorPools(
     avgGasPerTx = DEFAULT_AVG_GAS,
   } = options;
 
-  const [block, registryPaused, chainConfigAddress] = await Promise.all([
-    client.getBlock({ blockTag: "latest" }),
+  // Resolve the block first so every registry read of this snapshot is pinned
+  // to it (several `latest` reads are not guaranteed to share a chain state).
+  const block = await client.getBlock({ blockTag: "latest" });
+  const [registryPaused, chainConfigAddress] = await Promise.all([
     client
       .readContract({
         address: sponsorRegistry,
         abi: SPONSOR_REGISTRY_ABI,
         functionName: "paused",
+        blockNumber: block.number,
       })
       .catch(() => null),
     client
@@ -117,6 +127,7 @@ export async function snapshotSponsorPools(
         address: sponsorRegistry,
         abi: SPONSOR_REGISTRY_ABI,
         functionName: "cfg",
+        blockNumber: block.number,
       })
       .catch(() => null),
   ]);
@@ -131,13 +142,14 @@ export async function snapshotSponsorPools(
     const sponsor = getAddress(item.address);
     const [code, lockedBalanceRaw, withdrawalRaw, owner, vaultMaxGasPrice] =
       await Promise.all([
-        client.getCode({ address: sponsor }),
+        client.getCode({ address: sponsor }).catch(() => null),
         client
           .readContract({
             address: sponsorRegistry,
             abi: SPONSOR_REGISTRY_ABI,
             functionName: "lockedBalanceOf",
             args: [sponsor],
+            blockNumber: block.number,
           })
           .catch(() => null),
         client
@@ -146,6 +158,7 @@ export async function snapshotSponsorPools(
             abi: SPONSOR_REGISTRY_ABI,
             functionName: "withdrawalOf",
             args: [sponsor],
+            blockNumber: block.number,
           })
           .catch(() => null),
         client
@@ -161,10 +174,12 @@ export async function snapshotSponsorPools(
             abi: SPONSOR_REGISTRY_ABI,
             functionName: "maxGasPriceOf",
             args: [sponsor],
+            blockNumber: block.number,
           })
           .catch(() => null),
       ]);
 
+    const payerKindUnverified = code === null;
     const payerKind: "EOA" | "CONTRACT" =
       code && code !== "0x" ? "CONTRACT" : "EOA";
     // Read failures degrade to a CRITICAL snapshot for this sponsor only,
@@ -188,10 +203,16 @@ export async function snapshotSponsorPools(
     const alerts: string[] = [];
     let health: PoolHealth = "HEALTHY";
 
+    if (payerKindUnverified) {
+      if (health === "HEALTHY") health = "WARNING";
+      alerts.push(
+        `Could not read the code of ${sponsor} — payer kind not verified`,
+      );
+    }
     if (lockedBalanceRaw === null) {
       health = "CRITICAL";
       alerts.push(
-        `Could not read lockedBalanceOf(${sponsor}) from SponsorRegistry ${sponsorRegistry} — balance unknown (shown as 0)`,
+        `Could not read lockedBalanceOf(${sponsor}) from SponsorRegistry ${sponsorRegistry} — balance UNKNOWN`,
       );
     }
     if (withdrawalRaw === null) {
@@ -253,6 +274,7 @@ export async function snapshotSponsorPools(
     results.push({
       timestamp: new Date().toISOString(),
       blockNumber: block.number,
+      blockHash: block.hash ?? null,
       baseFeePerGasWei: baseFee,
       sponsorRegistry,
       registryPaused,
@@ -260,8 +282,10 @@ export async function snapshotSponsorPools(
       sponsor,
       label: item.label,
       payerKind,
+      payerKindUnverified,
       sponsorOwner: owner,
       lockedBalanceWei: lockedBalance,
+      lockedBalanceUnknown: lockedBalanceRaw === null,
       vaultMaxGasPriceWei: vaultMaxGasPrice,
       waterLevelWei,
       marginAboveWaterLevelWei,
@@ -281,9 +305,9 @@ export function formatPoolSnapshotText(snap: SponsorPoolSnapshot): string {
     ? `${snap.label} (${snap.sponsor})`
     : snap.sponsor;
   const lines = [
-    `[${snap.health}] ${title} (${snap.payerKind})`,
+    `[${snap.health}] ${title} (${snap.payerKind}${snap.payerKindUnverified ? ", unverified" : ""})`,
     `  Block:              #${snap.blockNumber} (baseFee: ${formatGwei(snap.baseFeePerGasWei)} gwei)`,
-    `  Locked Balance:     ${formatEther(snap.lockedBalanceWei)} PROS`,
+    `  Locked Balance:     ${snap.lockedBalanceUnknown ? "UNKNOWN" : `${formatEther(snap.lockedBalanceWei)} PROS`}`,
     `  Vault Max GasPrice: ${snap.vaultMaxGasPriceWei !== null ? `${formatGwei(snap.vaultMaxGasPriceWei)} gwei` : "n/a"}`,
     `  Water Level Floor:  ${snap.waterLevelWei !== null ? `${formatEther(snap.waterLevelWei)} PROS` : "n/a"}`,
     `  Margin Above Floor: ${snap.marginAboveWaterLevelWei !== null ? `${formatEther(snap.marginAboveWaterLevelWei)} PROS` : "n/a"}`,

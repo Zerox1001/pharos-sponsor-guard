@@ -14,6 +14,7 @@ import {
   PHAROS_ATLANTIC,
   REFERENCE_APP_CALLDATA,
   createPharosClient,
+  resolvePendingNonce,
   runPreflightGuard,
 } from "../src/index.js";
 
@@ -29,8 +30,10 @@ export async function guardSponsoredRequest(params: {
 }) {
   const client = params.client ?? createPharosClient();
   const payer = params.payer ?? ATLANTIC_CONTRACTS.challengeSponsor;
+  // Pending nonce first (latest as an explicit fallback) — the same policy the
+  // preflight's own nonce check applies.
   const [nonce, block] = await Promise.all([
-    client.getTransactionCount({ address: params.sender, blockTag: "latest" }),
+    resolvePendingNonce(client, params.sender),
     client.getBlock({ blockTag: "latest" }),
   ]);
 
@@ -40,7 +43,7 @@ export async function guardSponsoredRequest(params: {
     sender: params.sender,
     tx: {
       chainId: PHAROS_ATLANTIC.chainId,
-      nonce: BigInt(nonce),
+      nonce: BigInt(nonce.nonce),
       maxPriorityFeePerGas: 0n,
       maxFeePerGas: (baseFee * 12n) / 10n + 1_000_000_000n,
       gasLimit: params.gasLimit ?? 150_000n,
@@ -90,7 +93,7 @@ async function main() {
   });
   console.log(
     ok.approved
-      ? `   ALLOW — safe to broadcast (worst-case reserve: ${ok.worstCasePros} PROS)`
+      ? `   ALLOW — no predictable sponsorship failure found under simulated state (worst-case reserve: ${ok.worstCasePros} PROS; inclusion and execution are not guaranteed)`
       : `   BLOCK — ${ok.reasons?.join(" | ")}`,
   );
 
@@ -103,7 +106,7 @@ async function main() {
   console.log(
     bad.approved
       ? `   ALLOW`
-      : `   BLOCK — prevented sponsor revert-drain! Reasons: ${bad.reasons?.join(" | ")}`,
+      : `   BLOCK — predictable application revert detected before broadcast. Reasons: ${bad.reasons?.join(" | ")}`,
   );
 }
 

@@ -1,12 +1,30 @@
 # Security
 
-Author self-review scope at v1.1.8 (written by the project author with AI assistance in-session; **not** an independent external audit): signature validation, replay protection, sender
+Author self-review scope (first written at v1.1.8 and extended at v1.1.9; written by the project author with AI assistance in-session; **not** an independent external audit): signature validation, replay protection, sender
 recovery, payer authorization, nonce management, transaction encoding,
 integer handling, RPC trust assumptions, quota accounting, concurrency,
 error handling, and secret exposure. Severity guide: Critical = fund/quota
 loss or key compromise in normal use; High = incorrect broadcast/attribution
 reachable by an RPC peer or race; Medium = degraded safety margin; Low =
 robustness/cosmetic.
+
+## Findings register (v1.1.9 author self-review, same scope and limits as above)
+
+These were found while building v1.1.9's tests and fixed in the same release.
+Each has a regression test in `tests/`.
+
+| ID | Severity | Affected | Finding | Fix | Regression test |
+|----|----------|----------|---------|-----|-----------------|
+| SEC-11 | Medium | `src/verify/historical.ts` (fixed) | Finance totals were summed from the fees that were available: one missing fee shrank the total, which then compared as `FAIL` against the record. Missing data acted like zero. | A total is reported only when every transaction contributed; otherwise it is unknown and the assertion is `INCONCLUSIVE` (exit `2`). | `tests/historical-replay.test.ts` (missing receipt scenario) |
+| SEC-12 | Medium | `src/diagnostics/feeAttribution.ts` (fixed) | The "quota unchanged ⇒ sponsor declined" rule fired even when the sender was observed to have paid nothing, labelling a transaction `SPONSOR_DECLINED_SENDER_PAID` although the sender paid `0`. | The rule now requires that the sender was not seen to pay zero; such evidence is `UNRESOLVED` or rests on the sender observation alone. | `tests/evidence-confidence.test.ts` ("a sender who paid nothing is never reported as having paid") |
+| SEC-13 | Medium | `src/verify/runner.ts`, `report.ts` (fixed) | The proof document contained hard-coded success sentences, printed not-run values as `0`, `NONE` or `BLOCKED`, and reported a transport failure after a broadcast as `FAIL`. | Every sentence is generated from the cases' structured results; not-run values are `UNKNOWN` / `NOT_EXECUTED` / `NOT OBSERVED`; a failure without a node answer is `INCONCLUSIVE`. | `tests/verification-integrity.test.ts`, `tests/cli.test.ts` |
+| SEC-14 | Low | `src/verify/evidence.ts` (fixed) | Offline replay matched recorded calls by exact JSON, so a checksum-cased address was not found for a lower-case caller and the observation silently became "unavailable". | Addresses are folded to lower case on both sides of the lookup. | `tests/evidence-confidence.test.ts` ("whatever the case of its addresses") |
+| SEC-15 | Low | `src/verify/historical.ts` (fixed) | An unreachable RPC yielded `FAIL`. Error text could repeat an RPC URL, whose path may carry an API key. | Unreachable or another chain id → `ERROR` (exit `3`) before anything is compared; only the scheme and host of an RPC URL are printed. | `tests/historical-replay.test.ts`, `tests/cli.test.ts` |
+| SEC-16 | Low | `src/guard/guardedSend.ts` (fixed) | `broadcastState: "REJECTED"` meant "never submitted" and `"UNKNOWN"` covered both a node's rejection and a lost answer. | `submission` / `inclusion` / `execution` fields separate the three questions; an occupied nonce is not reported as a rejection. Legacy fields unchanged. | `tests/guardAndAttribution.test.ts` (submission lifecycle) |
+| SEC-17 | Low | `src/guard/preflight.ts`, `src/monitor/poolMonitor.ts` (fixed) | An unreadable payer code, sender balance, sponsor code or vault balance crashed the run or was reported as `0`; a failed `willPay` simulation read like a sponsor decision. | The guard fails closed and reports `unknown`; the monitor flags `lockedBalanceUnknown` / `payerKindUnverified`; the simulation gap is labelled `simulationUnavailable`. | `tests/guardAndAttribution.test.ts` (preflight, pool monitor) |
+| SEC-18 | Low | `src/verify/runner.ts` (fixed) | Final account snapshots and registry reads used unpinned `latest`, and the CLI `preflight` defaulted to the `latest` nonce while the SDK used `pending`. | Snapshots are pinned to one block number and hash; the CLI resolves the pending nonce like the SDK and prints its source. | `tests/verification-integrity.test.ts`, `tests/cli.test.ts` |
+| SEC-19 | Low | `src/security/secretScan.ts` (fixed) | The key-name rule did not match a quoted JSON key (`{"privateKey": "0x…"}`), so such a file was flagged only by the catch-all rule for unexplained literals. | The rule accepts the closing quote of a JSON key. The catch-all rule is unchanged. | `tests/guardAndAttribution.test.ts` ("a reviewed value assigned to a key-like name is still a finding") |
+| SEC-20 | Low | `src/security/secretScan.ts`, `src/verify/evidence.ts` (fixed) | The new evidence fixture failed the secret scan: 22 public values that no key name identifies (signature components, event topics), and block hashes stored under a key called `hash`. | Block references are keyed `blockHash` and a hash named by a `blockHash` field is public anywhere, like a transaction hash. The other 22 values are listed one by one in `evidence/reviewed-hex.txt`, each with a comment; the scan accepts exactly those and no other. No pattern was widened for them. | `tests/guardAndAttribution.test.ts` (public hashes and reviewed values; the repository scans clean) |
 
 ## Findings register (v1.1.8 author self-review)
 
@@ -35,7 +53,26 @@ robustness/cosmetic.
   vault WARN/FAIL, and *unknown* vault eligibility all prevent broadcast.
 - **No secret handling defects found:** keys are never logged or persisted by
   the library; reports/proofs contain only public addresses and hashes;
-  `npm audit` = 0 vulnerabilities at v1.1.8.
+  `npm audit` reported 0 vulnerabilities at v1.1.9 (120 packages, 12 Dec 2026).
+  This is the registry's view of the dependency tree on that date, not a
+  statement about the code.
+- **Nothing here is an independent audit.** The registers above are the
+  author's own review. No third party has reviewed this code.
+
+## What the secret scanner does and does not do
+
+`npm run secret-scan` reports a `PASS` when it finds nothing matching its
+patterns. It looks for 64-hex-character literals in key-shaped contexts,
+private-key prefixes, generic `PRIVATE_KEY = …` assignments and `.env`-style
+files. It does **not** detect every encoding, a key split across lines or
+files, or secrets inside binary files. A `PASS` means "nothing matching these
+patterns was found".
+
+A 32-byte value is public when a `txHash`, `transactionHash` or `blockHash`
+field names it anywhere in the workspace, or when it is one of the values in
+`evidence/reviewed-hex.txt` — public chain data that no key name identifies,
+listed one per line with a comment. That list exempts a standalone literal
+only; the private-key assignment rules run regardless of it.
 
 ## Residual risks (accepted, documented)
 
@@ -45,3 +82,11 @@ robustness/cosmetic.
    serialize senders per account across processes.
 3. **Archive dependence:** standalone attribution without snapshots/logs may
    legitimately end at `SPONSORED_UNRESOLVED` on pruned public RPCs.
+4. **Traces unavailable on the public RPC.** `debug_traceTransaction` answers
+   HTTP 403 there. A1 and A2 are therefore `CORROBORATED`, not `CONFIRMED`;
+   the confidence field says which.
+5. **The sponsor vault is shared.** Its movement over the historical window
+   is not fully explained by the six recorded transactions; the residual is
+   reported as `UNEXPLAINED`.
+6. **Live-send paths were not executed for v1.1.9.** They spend quota. They
+   are covered by tests against an in-process RPC only.

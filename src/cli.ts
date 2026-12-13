@@ -12,8 +12,13 @@ import {
 import { CHALLENGE_SPONSOR_ABI } from "./protocol/abis.js";
 import { ATLANTIC_CONTRACTS, PHAROS_ATLANTIC } from "./protocol/constants.js";
 import { decodeSponsoredTx, recoverSender } from "./protocol/tx0x53.js";
-import { createPharosClient } from "./rpc/client.js";
+import { createPharosClient, resolvePendingNonce } from "./rpc/client.js";
 import { scanWorkspaceForSecrets } from "./security/secretScan.js";
+import {
+  HISTORICAL_EXIT,
+  runHistoricalVerification,
+} from "./verify/historical.js";
+import { assertOutputsAreNotProtected } from "./verify/outputs.js";
 import { runBoundaryVerification } from "./verify/runner.js";
 
 const program = new Command();
@@ -23,7 +28,7 @@ program
   .description(
     "Preflight guard, receipt fee-attribution parser, sponsor pool monitor, and boundary verifier for Pharos 0x53 sponsored transactions.",
   )
-  .version("1.1.8");
+  .version("1.1.9");
 
 function printJson(obj: unknown): void {
   console.log(
@@ -68,14 +73,16 @@ program
   .option("--gas-limit <gas>", "Gas limit", "150000")
   .option("--max-fee <wei>", "maxFeePerGas in wei (defaults to 1.2x baseFee + 1 gwei)")
   .option("--max-priority-fee <wei>", "maxPriorityFeePerGas in wei", "0")
-  .option("--nonce <n>", "Sender nonce (defaults to latest on-chain nonce)")
+  .option("--nonce <n>", "Sender nonce (defaults to the pending-pool nonce, falling back to latest; see nonceSource in the sender_state check)")
   .option("--rpc <url>", "RPC URL")
   .option("--json", "Output JSON", false)
   .action(async (opts) => {
     const client = createPharosClient(opts.rpc);
     const sender = getAddress(opts.sender);
-    const [latestNonce, block] = await Promise.all([
-      client.getTransactionCount({ address: sender, blockTag: "latest" }),
+    // Same nonce policy as the SDK (pending first, explicit latest fallback), so
+    // a CLI-built transaction satisfies the SDK's own sender_state nonce check.
+    const [nonce, block] = await Promise.all([
+      resolvePendingNonce(client, sender),
       client.getBlock({ blockTag: "latest" }),
     ]);
     const baseFee = block.baseFeePerGas ?? 1_000_000_000n;
@@ -89,7 +96,7 @@ program
       sender,
       tx: {
         chainId: PHAROS_ATLANTIC.chainId,
-        nonce: opts.nonce !== undefined ? BigInt(opts.nonce) : BigInt(latestNonce),
+        nonce: opts.nonce !== undefined ? BigInt(opts.nonce) : BigInt(nonce.nonce),
         maxPriorityFeePerGas: maxPriority,
         maxFeePerGas: maxFee,
         gasLimit: BigInt(opts.gasLimit),
@@ -111,6 +118,11 @@ program
       console.log(
         `Sender: ${report.sender} | Intrinsic Gas: ${report.intrinsicGas} | Worst-case Liability: ${formatEther(report.worstCaseSponsorLiabilityWei)} PROS`,
       );
+      if (opts.nonce === undefined) {
+        console.log(
+          `Default nonce: ${nonce.nonce} (source: ${nonce.source}${nonce.pendingSupported ? "" : " — pending tag unsupported on this RPC"})`,
+        );
+      }
       if (report.recommendedGasLimit) {
         console.log(`Recommended Gas Limit (+25% buffer): ${report.recommendedGasLimit}`);
       }
@@ -165,6 +177,13 @@ program
         console.log(`\n=== ${res.txHash} ===`);
         console.log(`Classification: ${res.classification} (status=${res.status}, type=${res.txType ?? "n/a"})`);
         console.log(`Fee Bearer:     ${res.feeBearer}`);
+        console.log(
+          `Confidence:     ${res.evidenceConfidence} (evidence ${res.evidenceState}; sponsor trace ${res.traceAvailability})`,
+        );
+        console.log(`Reasons:        ${res.reasons.join(", ") || "none"}`);
+        for (const conflict of res.conflicts) {
+          console.log(`  ! ${conflict.detail}`);
+        }
         console.log(
           `Gas & Fee:      ${res.gasUsed} gas @ ${formatGwei(res.effectiveGasPriceWei)} gwei = ${formatEther(res.totalFeeWei)} PROS`,
         );
@@ -261,12 +280,12 @@ program
   .description(
     "Run the full on-chain boundary verification suite (Cases A, B, Account B control, optional Bonus C) and write submission reports",
   )
-  .option("--dry-run", "Run read-only snapshots and preflight checks without broadcasting (defaults to separate reports/dry-run-* paths so the live SUBMISSION_PROOF.md is never overwritten)", false)
+  .option("--dry-run", "Run read-only snapshots and preflight checks without broadcasting (defaults to separate reports/dry-run-* paths)", false)
   .option("--confirm-live", "Required for live mode: explicitly confirm broadcasting transactions and spending sponsor quota", false)
   .option("--rpc <url>", "RPC URL")
-  .option("--out-md <path>", "Markdown report path (live default: reports/verification-report.md; dry-run default: reports/dry-run-report.md)")
-  .option("--out-json <path>", "JSON report path (live default: reports/verification-report.json; dry-run default: reports/dry-run-report.json)")
-  .option("--out-proof <path>", "Submission proof markdown path (live default: SUBMISSION_PROOF.md; dry-run default: reports/dry-run-proof.md)")
+  .option("--out-md <path>", "Markdown report path (live default: reports/live-report.md; dry-run default: reports/dry-run-report.md)")
+  .option("--out-json <path>", "JSON report path (live default: reports/live-report.json; dry-run default: reports/dry-run-report.json)")
+  .option("--out-proof <path>", "Proof markdown path (live default: reports/live-proof.md; dry-run default: reports/dry-run-proof.md)")
   .action(async (opts) => {
     assertLiveConfirmation({ dryRun: Boolean(opts.dryRun), confirmLive: Boolean(opts.confirmLive) });
     const rpcUrl =
@@ -279,19 +298,13 @@ program
       return (trimmed.startsWith("0x") ? trimmed : `0x${trimmed}`) as Hex;
     };
 
-    const resolvedOutMd =
-      opts.outMd ??
-      (opts.dryRun
-        ? "reports/dry-run-report.md"
-        : "reports/verification-report.md");
-    const resolvedOutJson =
-      opts.outJson ??
-      (opts.dryRun
-        ? "reports/dry-run-report.json"
-        : "reports/verification-report.json");
-    const resolvedOutProof =
-      opts.outProof ??
-      (opts.dryRun ? "reports/dry-run-proof.md" : "SUBMISSION_PROOF.md");
+    // Live reports get their own destinations: the historical v1.1.0 evidence
+    // (SUBMISSION_PROOF.md, reports/verification-report.*) is never overwritten.
+    const kind = opts.dryRun ? "dry-run" : "live";
+    const resolvedOutMd = opts.outMd ?? `reports/${kind}-report.md`;
+    const resolvedOutJson = opts.outJson ?? `reports/${kind}-report.json`;
+    const resolvedOutProof = opts.outProof ?? `reports/${kind}-proof.md`;
+    assertOutputsAreNotProtected([resolvedOutMd, resolvedOutJson, resolvedOutProof]);
 
     const report = await runBoundaryVerification({
       client,
@@ -333,14 +346,43 @@ program
       submissionProofPath: resolvedOutProof,
     });
 
+    const counts = report.summary.statusCounts;
     console.log(
-      `\nVerification (${report.mode}) complete: ${report.summary.passedCases}/${report.summary.totalCases} cases passed.`,
+      `\nVerification (${report.mode}) complete: PASS ${counts?.PASS ?? 0} · FAIL ${counts?.FAIL ?? 0} · INCONCLUSIVE ${counts?.INCONCLUSIVE ?? 0} · NOT_EXECUTED ${counts?.NOT_EXECUTED ?? 0} — ${report.summary.totalCases} case(s).`,
     );
     console.log(`Markdown report:  ${resolvedOutMd}`);
     console.log(`JSON report:      ${resolvedOutJson}`);
-    console.log(`Submission proof: ${resolvedOutProof}`);
+    console.log(`Proof document:   ${resolvedOutProof}`);
     if (report.summary.passedCases < report.summary.totalCases) {
       process.exitCode = 1;
+    }
+  });
+
+// ── 5b. verify-historical ───────────────────────────────────────────────────
+program
+  .command("verify-historical")
+  .description(
+    "Re-verify the historical boundary transactions with the current code. Keyless and read-only; never broadcasts, never spends quota, never rewrites the historical evidence",
+  )
+  .option("--offline", "Replay the version-controlled chain-evidence fixture instead of querying an RPC (the chain is NOT queried; labelled OFFLINE_REPLAY)", false)
+  .option("--rpc <url>", "RPC URL (read-only)")
+  .option("--out-json <path>", "JSON report path (default: reports/historical-verification.json; offline: reports/historical-replay.json)")
+  .option("--out-md <path>", "Markdown report path (default: reports/historical-verification.md; offline: reports/historical-replay.md)")
+  .option("--write-fixture <path>", "Online only: record the read-only RPC responses as a chain-evidence fixture at this path")
+  .action(async (opts) => {
+    try {
+      process.exitCode = await runHistoricalVerification({
+        offline: Boolean(opts.offline),
+        rpcUrl: opts.rpc || process.env.PHAROS_RPC_URL,
+        outJson: opts.outJson,
+        outMd: opts.outMd,
+        writeFixture: opts.writeFixture,
+      });
+    } catch (err) {
+      console.error(
+        `Historical verification error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      process.exitCode = HISTORICAL_EXIT.ERROR;
     }
   });
 
@@ -365,16 +407,18 @@ program
     const rows = [];
     for (const rawAddr of addresses) {
       const address = getAddress(rawAddr);
+      // Every field of a row is read at the reported block (not several `latest` reads).
       const [nonce, ordinaryBalanceWei, remainingBudgetWei, granted] =
         await Promise.all([
-          client.getTransactionCount({ address, blockTag: "latest" }),
-          client.getBalance({ address, blockTag: "latest" }),
+          client.getTransactionCount({ address, blockNumber: block.number }),
+          client.getBalance({ address, blockNumber: block.number }),
           client
             .readContract({
               address: sponsor,
               abi: CHALLENGE_SPONSOR_ABI,
               functionName: "remainingBudgetWei",
               args: [address],
+              blockNumber: block.number,
             })
             .catch(() => null),
           client
@@ -383,8 +427,9 @@ program
               abi: CHALLENGE_SPONSOR_ABI,
               functionName: "granted",
               args: [address],
+              blockNumber: block.number,
             })
-            .catch(() => false),
+            .catch(() => null),
         ]);
       rows.push({
         address,
@@ -404,7 +449,7 @@ program
       console.log(`\nChallengeSponsor (${sponsor}) @ block #${block.number}:`);
       for (const r of rows) {
         console.log(
-          `  ${r.address} | nonce=${r.nonce} | balance=${r.ordinaryBalancePros} PROS | budget=${r.remainingBudgetPros !== null ? `${r.remainingBudgetPros} PROS` : "unknown (sponsor has no remainingBudgetWei)"} (granted=${r.granted})`,
+          `  ${r.address} | nonce=${r.nonce} | balance=${r.ordinaryBalancePros} PROS | budget=${r.remainingBudgetPros !== null ? `${r.remainingBudgetPros} PROS` : "unknown (sponsor has no remainingBudgetWei)"} (granted=${r.granted === null ? "unknown" : r.granted})`,
         );
       }
     }

@@ -1,0 +1,257 @@
+{
+  "schema": "pharos-sponsor-guard/historical-manifest/v1",
+  "title": "Historical boundary evidence produced by v1.1.0 on Pharos Atlantic Testnet",
+  "note": "Every value here is transcribed from the protected v1.1.0 report (SUBMISSION_PROOF.md, reports/verification-report.json, reports/verification-report.md) and is cross-checked against it by tests/historical-replay.test.ts. The manifest records what was observed; `npm run verify-historical` re-derives every value independently with the current code.",
+  "network": "Pharos Atlantic Testnet",
+  "chainId": 688689,
+  "evidenceProducer": {
+    "release": "v1.1.0",
+    "commit": "8335bf3fcc800bee802396c7a9c4c5b7b8acef6f",
+    "generatedAt": "2026-12-10T11:39:35.409Z"
+  },
+  "sources": [
+    "SUBMISSION_PROOF.md",
+    "reports/verification-report.json",
+    "reports/verification-report.md"
+  ],
+  "contracts": {
+    "sponsorRegistry": "0x6971878d08a820dcd2ac83a879752788ade4f6c5",
+    "challengeSponsor": "0xfa219F1493D5ee63cEbC266327E40F0A299D431B",
+    "referenceApp": "0x8C8bd92385A2945b1C9Dc3e6E33b4b24E09c0983"
+  },
+  "accounts": {
+    "A": {
+      "role": "Account A (Experiments)",
+      "address": "0x6b176265Ad5e7c71e1F5cA777AeCDF1402D8a8Bf"
+    },
+    "B": {
+      "role": "Account B (Control)",
+      "address": "0x795F5Bb699f7248D5ADb818b152543be7ECceb2b"
+    },
+    "C": {
+      "role": "Account C (Zero-Quota)",
+      "address": "0xEfE928df91bd730b25C065bcf1cC533E25CE11b2"
+    }
+  },
+  "groups": [
+    {
+      "id": "boundary_1",
+      "kind": "boundary",
+      "label": "Boundary 1 — Identity & Call Isolation",
+      "caseIds": ["A1_IDENTITY_SPOOF", "A2_CALL_ISOLATION"]
+    },
+    {
+      "id": "boundary_2",
+      "kind": "boundary",
+      "label": "Boundary 2 — Revert-Drain Attribution",
+      "caseIds": ["B2_APP_REVERT_ATTRIBUTION", "B3_SELF_PAID_DIRECT_WILLPAY"]
+    },
+    {
+      "id": "control",
+      "kind": "control",
+      "label": "Account B Control (not a boundary)",
+      "caseIds": ["B4_ACCOUNT_B_CONTROL"]
+    }
+  ],
+  "cases": [
+    {
+      "id": "A1_IDENTITY_SPOOF",
+      "short": "A1",
+      "label": "Identity Isolation",
+      "group": "boundary_1",
+      "txHash": "0x71fc5de1ac610fc700ea4f085bab41076909dd8936770a7187c0a8d05ce47919",
+      "blockNumber": "34314836",
+      "transactionIndex": "1",
+      "txType": "0x53",
+      "sender": "C",
+      "to": "referenceApp",
+      "payer": "challengeSponsor",
+      "identityQuotaAccount": "A",
+      "status": "reverted",
+      "preflightVerdict": "BLOCK",
+      "classification": "SPONSOR_DECLINED_SENDER_PAID",
+      "feeBearer": "SENDER_ORDINARY_BALANCE",
+      "valueWei": "0",
+      "gasUsed": "28980",
+      "effectiveGasPriceWei": "1000000000",
+      "totalFeeWei": "28980000000000",
+      "senderOrdinaryDeltaWei": "-28980000000000",
+      "payerVaultDeltaWei": "0",
+      "quotaReservedWei": null,
+      "quotaBeforeWei": "0",
+      "quotaAfterWei": "0"
+    },
+    {
+      "id": "A2_CALL_ISOLATION",
+      "short": "A2",
+      "label": "Value Tamper (Call Isolation)",
+      "group": "boundary_1",
+      "txHash": "0x78fc0fd467412d09ca2794474826fc5d382a330bca68ea3ad84a776439d8374c",
+      "blockNumber": "34314854",
+      "transactionIndex": "0",
+      "txType": "0x53",
+      "sender": "A",
+      "to": "referenceApp",
+      "payer": "challengeSponsor",
+      "status": "reverted",
+      "preflightVerdict": "BLOCK",
+      "classification": "SPONSOR_DECLINED_SENDER_PAID",
+      "feeBearer": "SENDER_ORDINARY_BALANCE",
+      "valueWei": "1",
+      "gasUsed": "27399",
+      "effectiveGasPriceWei": "1000000000",
+      "totalFeeWei": "27399000000000",
+      "senderOrdinaryDeltaWei": "-27399000000000",
+      "payerVaultDeltaWei": "0",
+      "quotaReservedWei": null,
+      "quotaBeforeWei": "18680000000000000",
+      "quotaAfterWei": "18680000000000000"
+    },
+    {
+      "id": "B1_SPONSORED_SUCCESS",
+      "short": "B1",
+      "label": "Sponsored Success",
+      "group": "supporting",
+      "txHash": "0x4300d6c9968138a6b447e023289ba727131fcc9f62b24cc17b0096bcd4419755",
+      "blockNumber": "34314872",
+      "transactionIndex": "0",
+      "txType": "0x53",
+      "sender": "A",
+      "to": "referenceApp",
+      "payer": "challengeSponsor",
+      "status": "success",
+      "preflightVerdict": "ALLOW",
+      "classification": "SPONSORED_SUCCESS",
+      "feeBearer": "SPONSOR_VAULT",
+      "valueWei": "0",
+      "gasUsed": "34266",
+      "effectiveGasPriceWei": "1000000000",
+      "totalFeeWei": "34266000000000",
+      "senderOrdinaryDeltaWei": "0",
+      "payerVaultDeltaWei": "-34266000000000",
+      "quotaReservedWei": "330000000000000",
+      "quotaBeforeWei": "18680000000000000",
+      "quotaAfterWei": "18350000000000000"
+    },
+    {
+      "id": "B2_APP_REVERT_ATTRIBUTION",
+      "short": "B2",
+      "label": "Sponsored App Revert",
+      "group": "boundary_2",
+      "txHash": "0xbd4cdb734eb1fbadbdd3bd8d733e462224ca86ffb60b70482f3915103a18f1fc",
+      "blockNumber": "34314883",
+      "transactionIndex": "0",
+      "txType": "0x53",
+      "sender": "A",
+      "to": "referenceApp",
+      "payer": "challengeSponsor",
+      "status": "reverted",
+      "preflightVerdict": "BLOCK",
+      "classification": "SPONSORED_APP_REVERT",
+      "feeBearer": "SPONSOR_VAULT",
+      "valueWei": "0",
+      "gasUsed": "34233",
+      "effectiveGasPriceWei": "1000000000",
+      "totalFeeWei": "34233000000000",
+      "senderOrdinaryDeltaWei": "0",
+      "payerVaultDeltaWei": "-34233000000000",
+      "quotaReservedWei": "330000000000000",
+      "quotaBeforeWei": "18350000000000000",
+      "quotaAfterWei": "18020000000000000"
+    },
+    {
+      "id": "B3_SELF_PAID_DIRECT_WILLPAY",
+      "short": "B3",
+      "label": "Direct Sender Payment",
+      "group": "boundary_2",
+      "txHash": "0xf7f94276331cd6d358a2a5c2a221017ff8efb151c1f5b46248f17f982aa9fd04",
+      "blockNumber": "34314897",
+      "transactionIndex": "0",
+      "txType": "0x2",
+      "sender": "A",
+      "to": "challengeSponsor",
+      "payer": null,
+      "status": "success",
+      "preflightVerdict": "ALLOW",
+      "classification": "SELF_PAID_DIRECT",
+      "feeBearer": "SENDER_ORDINARY_BALANCE",
+      "valueWei": "0",
+      "gasUsed": "30319",
+      "effectiveGasPriceWei": "1000000000",
+      "totalFeeWei": "30319000000000",
+      "senderOrdinaryDeltaWei": "-30319000000000",
+      "payerVaultDeltaWei": null,
+      "quotaReservedWei": null,
+      "quotaBeforeWei": null,
+      "quotaAfterWei": null
+    },
+    {
+      "id": "B4_ACCOUNT_B_CONTROL",
+      "short": "B4",
+      "label": "Account B Control",
+      "group": "control",
+      "txHash": "0x47e53cba8cc22b1080db5e799b954118589a2fccf4a65af806084b6739b44987",
+      "blockNumber": "34314907",
+      "transactionIndex": "0",
+      "txType": "0x53",
+      "sender": "B",
+      "to": "referenceApp",
+      "payer": "challengeSponsor",
+      "status": "success",
+      "preflightVerdict": "ALLOW",
+      "classification": "SPONSORED_SUCCESS",
+      "feeBearer": "SPONSOR_VAULT",
+      "valueWei": "0",
+      "gasUsed": "34266",
+      "effectiveGasPriceWei": "1000000000",
+      "totalFeeWei": "34266000000000",
+      "senderOrdinaryDeltaWei": "0",
+      "payerVaultDeltaWei": "-34266000000000",
+      "quotaReservedWei": "330000000000000",
+      "quotaBeforeWei": "9340000000000000",
+      "quotaAfterWei": "9010000000000000"
+    }
+  ],
+  "totals": {
+    "note": "Sums over the six recorded transactions, as recorded by the v1.1.0 report.",
+    "recordedGasExpenditureWei": "189463000000000",
+    "sponsorPaidWei": "102765000000000",
+    "senderPaidWei": "86698000000000",
+    "quotaConsumedWei": "990000000000000"
+  },
+  "window": {
+    "note": "Blocks and values exactly as recorded by the v1.1.0 report. Its account snapshots were separate unpinned `latest` reads, which is why A, B and C carry different end blocks that are later than the reported final block.",
+    "reportInitialBlock": "34314822",
+    "reportFinalBlock": "34314911",
+    "accounts": [
+      {
+        "key": "A",
+        "initialBlock": "34314826",
+        "finalBlock": "34314914",
+        "initial": { "nonce": "9", "balanceWei": "19863564000000000", "budgetWei": "18680000000000000" },
+        "final": { "nonce": "13", "balanceWei": "19805846000000000", "budgetWei": "18020000000000000" }
+      },
+      {
+        "key": "B",
+        "initialBlock": "34314826",
+        "finalBlock": "34314915",
+        "initial": { "nonce": "3", "balanceWei": "19979000000000000", "budgetWei": "9340000000000000" },
+        "final": { "nonce": "4", "balanceWei": "19979000000000000", "budgetWei": "9010000000000000" }
+      },
+      {
+        "key": "C",
+        "initialBlock": "34314827",
+        "finalBlock": "34314916",
+        "initial": { "nonce": "3", "balanceWei": "19921040000000000", "budgetWei": "0" },
+        "final": { "nonce": "4", "balanceWei": "19892060000000000", "budgetWei": "0" }
+      }
+    ],
+    "sponsorVault": {
+      "sponsor": "challengeSponsor",
+      "initialBlock": "34314823",
+      "finalBlock": "34314911",
+      "initialLockedWei": "409997739335000000000",
+      "finalLockedWei": "409997533838000000000"
+    }
+  }
+}

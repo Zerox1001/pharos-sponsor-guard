@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   encodeAbiParameters,
@@ -12,6 +12,10 @@ import {
 } from "viem";
 import { guardSponsoredRequest } from "../examples/guard-relayer.js";
 import { runJudgeDemo } from "../examples/judge-demo.js";
+import {
+  HISTORICAL_REPLAY_CASES,
+  replayProof,
+} from "../examples/replay-proof.js";
 import { assertLiveConfirmation } from "../src/cli.js";
 import {
   ChallengeSponsorAdapter,
@@ -20,7 +24,7 @@ import {
 } from "../src/diagnostics/feeAttribution.js";
 import { guardedSend } from "../src/guard/guardedSend.js";
 import { extractRevertReason, runPreflightGuard } from "../src/guard/preflight.js";
-import { snapshotSponsorPools } from "../src/monitor/poolMonitor.js";
+import { formatPoolSnapshotText, snapshotSponsorPools } from "../src/monitor/poolMonitor.js";
 import { CHALLENGE_SPONSOR_ABI, REFERENCE_APP_ABI } from "../src/protocol/abis.js";
 import {
   ATLANTIC_CONTRACTS,
@@ -740,6 +744,46 @@ describe("Fee Attribution & Settlement Reconciler", () => {
     expect(adapter.identifyFeePayer("SPONSOR_DECLINED_SENDER_PAID")).toBe("SENDER_ORDINARY_BALANCE");
     expect(adapter.identifyFeePayer("SPONSORED_UNRESOLVED")).toBe("UNRESOLVED");
   });
+
+  it("evidenceState is 'contradictory' when quota and sender deltas conflict", async () => {
+    const fee = 42_000n * 1_000_000_000n;
+    const client = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed: 42_000n,
+      effectiveGasPrice: 1_000_000_000n,
+      logs: [],
+    });
+    const result = await attributeTransactionFee(client, TX_HASH, ATLANTIC_CONTRACTS.sponsorRegistry, {
+      senderBalanceBeforeWei: 20_000_000_000_000_000n,
+      senderBalanceAfterWei: 20_000_000_000_000_000n - fee,
+      quotaBeforeWei: 20_000_000_000_000_000n,
+      quotaAfterWei: 19_850_000_000_000_000n,
+    });
+    expect(result.classification).toBe("SPONSORED_UNRESOLVED");
+    expect(result.evidenceState).toBe("contradictory");
+  });
+
+  it("evidenceState is 'missing' when no decisive evidence exists and 'confirmed' on a decided decline", async () => {
+    const missingClient = makeRpcMock({
+      txType: "0x53",
+      status: "0x0",
+      gasUsed: 28_980n,
+      effectiveGasPrice: 1_000_000_000n,
+      logs: [],
+    });
+    const missing = await attributeTransactionFee(missingClient, TX_HASH);
+    expect(missing.classification).toBe("SPONSORED_UNRESOLVED");
+    expect(missing.evidenceState).toBe("missing");
+
+    const fee = 28_980n * 1_000_000_000n;
+    const decided = await attributeTransactionFee(missingClient, TX_HASH, ATLANTIC_CONTRACTS.sponsorRegistry, {
+      senderBalanceBeforeWei: 20_000_000_000_000_000n,
+      senderBalanceAfterWei: 20_000_000_000_000_000n - fee,
+    });
+    expect(decided.classification).toBe("SPONSOR_DECLINED_SENDER_PAID");
+    expect(decided.evidenceState).toBe("confirmed");
+  });
 });
 
 describe("Sponsor Pool Monitor", () => {
@@ -1228,8 +1272,26 @@ describe("Boundary Verification Runner Resilience", () => {
       expect(b1?.passed).toBe(false);
       expect(b1?.broadcastError).toContain("429");
 
+      // This mock sponsor approves every request, so A1/A2 fail a mandatory prediction
+      // ("the sponsor will decline") — a genuine FAIL. B1's prediction is right and its
+      // broadcast then fails with a transport error: that is INCONCLUSIVE, never a FAIL.
+      const first = (id: string, prefix: string) =>
+        report.cases.find((c) => c.id === id)?.assertions?.find((a) => a.id.startsWith(prefix));
+      expect(first("A1_IDENTITY_SPOOF", "preflight_block")?.status).toBe("FAIL");
+      expect(first("A2_CALL_ISOLATION", "preflight_block")?.status).toBe("FAIL");
+      expect(a1?.status).toBe("FAIL");
+      expect(a2?.status).toBe("FAIL");
+      expect(b1?.status).toBe("INCONCLUSIVE");
+      expect(first("B1_SPONSORED_SUCCESS", "onchain_outcome")?.status).toBe("INCONCLUSIVE");
+      expect(report.summary.passedCases).toBe(0);
+
+      // The JSON written to disk agrees with the returned report.
+      const written = JSON.parse(await readFile(jsonPath, "utf8")) as typeof report;
+      expect(written.summary.statusCounts).toEqual(report.summary.statusCounts);
+      expect(written.cases.map((c) => c.status)).toEqual(report.cases.map((c) => c.status));
+
       const proofContent = await readFile(proofPath, "utf8");
-      expect(proofContent).toContain("FAIL");
+      expect(proofContent).toContain("INCONCLUSIVE");
       expect(proofContent).not.toContain("Account B executed a clean sponsored");
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -1413,10 +1475,369 @@ describe("Verification safety gate & judge demo", () => {
   it("runJudgeDemo covers simulated scenarios and labels Account B evidence as historical", async () => {
     const lines = await runJudgeDemo();
     const joined = lines.join("\n");
-    expect(joined).toContain("[SIMULATED] 1. Sponsored success");
+    expect(joined).toContain("[SIMULATED] 2. Sponsored success");
     expect(joined).toContain("[SIMULATED] 4b. Attribution (declined)");
-    expect(joined).toContain("[HISTORICAL] 5. Account B control");
+    expect(joined).toContain("quotaReserved=");
+    expect(joined).toContain("[HISTORICAL] 6. Account B control");
     expect(joined).toContain("0x47e53cba8cc22b1080db5e799b954118589a2fccf4a65af806084b6739b44987");
     expect(joined).toContain("No transactions were broadcast");
+  });
+});
+
+// ── v1.1.9: keyless historical replay ───────────────────────────────────────
+describe("Keyless historical replay (replay-proof)", () => {
+  it("HISTORICAL_REPLAY_CASES pins the six v1.1.0 hashes with expected classifications", () => {
+    expect(HISTORICAL_REPLAY_CASES).toHaveLength(6);
+    expect(HISTORICAL_REPLAY_CASES.find((c) => c.label.startsWith("B2"))?.hash).toBe(
+      "0xbd4cdb734eb1fbadbdd3bd8d733e462224ca86ffb60b70482f3915103a18f1fc",
+    );
+    expect(HISTORICAL_REPLAY_CASES.find((c) => c.label.startsWith("B4"))?.expected).toBe(
+      "SPONSORED_SUCCESS",
+    );
+  });
+
+  it("replayProof re-derives SPONSORED_APP_REVERT from a mocked B2-shaped receipt+log", async () => {
+    const topics = encodeEventTopics({
+      abi: CHALLENGE_SPONSOR_ABI,
+      eventName: "QuotaReserved",
+      args: { sender: SENDER, nonce: 5n },
+    }) as Hex[];
+    const data = encodeAbiParameters(
+      [{ type: "uint256" }, { type: "uint256" }],
+      [330_000_000_000_000n, 19_670_000_000_000_000n],
+    );
+    const client = {
+      request: vi.fn(async ({ method }: { method: string }) => {
+        if (method === "eth_getTransactionByHash") {
+          return {
+            hash: TX_HASH_LIKE,
+            type: "0x53",
+            from: SENDER,
+            to: TARGET,
+            nonce: "0x5",
+            value: "0x0",
+            gas: "0x249f0",
+            input: REFERENCE_APP_CALLDATA.runRevert,
+            blockNumber: "0x20ac500",
+            blockHash: "0x" + "11".repeat(32),
+            transactionIndex: "0x0",
+            payer: PAYER,
+            payerData: "0x",
+          };
+        }
+        if (method === "eth_getTransactionReceipt") {
+          return {
+            transactionHash: TX_HASH_LIKE,
+            type: "0x53",
+            status: "0x0",
+            from: SENDER,
+            to: TARGET,
+            blockNumber: "0x20ac500",
+            blockHash: "0x" + "11".repeat(32),
+            transactionIndex: "0x0",
+            gasUsed: "0x85da",
+            cumulativeGasUsed: "0x85da",
+            effectiveGasPrice: "0x3b9aca00",
+            logs: [{ address: PAYER, topics, data, logIndex: "0x0" }],
+          };
+        }
+        if (method === "eth_getBlockByNumber") return { baseFeePerGas: "0x3b9aca00" };
+        throw new Error(`Unexpected RPC: ${method}`);
+      }),
+      getBlock: vi.fn(async () => ({ number: 0x20ac500n, baseFeePerGas: 1_000_000_000n })),
+      getBalance: vi.fn(async () => {
+        throw new Error("pruned (mock)");
+      }),
+      readContract: vi.fn(async () => {
+        throw new Error("pruned (mock)");
+      }),
+    } as unknown as PublicClient;
+
+    const rows = await replayProof(client, [
+      { label: "B2 mock", hash: TX_HASH_LIKE, expected: "SPONSORED_APP_REVERT" },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.match).toBe(true);
+    expect(rows[0]?.classification).toBe("SPONSORED_APP_REVERT");
+    expect(rows[0]?.quotaReservedWei).toBe("330000000000000");
+    expect(rows[0]?.evidenceState).toBe("confirmed");
+  });
+});
+
+// ── v1.1.9: submission lifecycle, unknown-vs-zero ──────────────────────────
+describe("v1.1.9 Guarded-send submission lifecycle", () => {
+  const KEY = ("0x" + "11".repeat(32)) as Hex;
+  const TX_HASH = ("0x" + "aa".repeat(32)) as Hex;
+  const RECEIPT = (status: Hex) => ({
+    transactionHash: TX_HASH,
+    transactionIndex: "0x0",
+    blockHash: ("0x" + "cd".repeat(32)) as Hex,
+    blockNumber: "0x20b9a78",
+    from: SENDER,
+    cumulativeGasUsed: "0x85da",
+    gasUsed: "0x85da",
+    effectiveGasPrice: "0x3b9aca00",
+    logs: [],
+    status,
+  });
+  /** A passing preflight with every raw RPC method routed by `route`. */
+  const routing = (route: (method: string) => unknown): PublicClient =>
+    ({
+      ...createMockClient(),
+      request: vi.fn(async ({ method }: { method: string }) => route(method)),
+    }) as unknown as PublicClient;
+  const send = (client: PublicClient, extra: { waitForReceipt?: boolean; receiptTimeoutMs?: number } = {}) =>
+    guardedSend({ client, tx: makeBaseTx(), senderPrivateKey: KEY, ...extra });
+
+  it("a blocked send was never submitted", async () => {
+    const res = await guardedSend({
+      client: createMockClient({ willPayReturn: ("0x" + "00".repeat(32)) as Hex }),
+      tx: makeBaseTx(),
+      senderPrivateKey: KEY,
+    });
+    expect(res).toMatchObject({
+      broadcasted: false,
+      broadcastState: "REJECTED",
+      status: "blocked",
+      submission: "NOT_SUBMITTED",
+      inclusion: "NOT_APPLICABLE",
+      execution: "NOT_APPLICABLE",
+    });
+  });
+
+  it("accepted without waiting is PENDING, with execution still unknown", async () => {
+    const res = await send(routing((m) => (m === "eth_sendRawTransaction" ? TX_HASH : null)), { waitForReceipt: false });
+    expect(res).toMatchObject({
+      broadcastState: "ACCEPTED",
+      status: "broadcasted",
+      submission: "ACCEPTED",
+      inclusion: "PENDING",
+      execution: "UNKNOWN",
+      txHash: TX_HASH,
+    });
+  });
+
+  it("a node that answered with an error rejected the transaction; the legacy field still says UNKNOWN", async () => {
+    const res = await send(
+      routing((m) => {
+        if (m === "eth_sendRawTransaction") throw Object.assign(new Error("intrinsic gas too low"), { code: -32000 });
+        return null;
+      }),
+    );
+    expect(res).toMatchObject({
+      broadcastState: "UNKNOWN",
+      submission: "REJECTED",
+      inclusion: "NOT_APPLICABLE",
+      execution: "NOT_APPLICABLE",
+      status: "unconfirmed",
+    });
+    // The locally computed hash is kept so the caller can check before retrying the nonce.
+    expect(res.txHash).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(res.receiptError).toContain("rejected by the node");
+  });
+
+  it("a failed send without any node answer leaves acceptance unknown", async () => {
+    const res = await send(routing(() => {
+      throw new Error("socket hang up");
+    }));
+    expect(res).toMatchObject({ broadcastState: "UNKNOWN", submission: "UNKNOWN", inclusion: "UNKNOWN" });
+  });
+
+  it("an occupied nonce is not reported as a rejection", async () => {
+    const res = await send(routing(() => Promise.reject(Object.assign(new Error("nonce too low"), { code: -32000 }))));
+    expect(res).toMatchObject({ submission: "UNKNOWN", inclusion: "UNKNOWN", execution: "UNKNOWN" });
+  });
+
+  it("after a receipt timeout, pending, not found and unknown are three different observations", async () => {
+    const afterTimeout = (lookup: () => unknown): PublicClient =>
+      routing((m) => {
+        if (m === "eth_sendRawTransaction") return TX_HASH;
+        if (m === "eth_getTransactionReceipt") return null;
+        if (m === "eth_getTransactionByHash") return lookup();
+        return null;
+      });
+    const opts = { receiptTimeoutMs: 5 };
+    expect(await send(afterTimeout(() => ({ hash: TX_HASH })), opts)).toMatchObject({ inclusion: "PENDING", execution: "UNKNOWN" });
+    expect(await send(afterTimeout(() => null), opts)).toMatchObject({ inclusion: "NOT_FOUND", execution: "UNKNOWN" });
+    expect(await send(afterTimeout(() => Promise.reject(new Error("pruned"))), opts)).toMatchObject({ inclusion: "UNKNOWN" });
+  });
+
+  it("a failing receipt wait leaves inclusion unknown, not pending", async () => {
+    const res = await send(
+      routing((m) => {
+        if (m === "eth_sendRawTransaction") return TX_HASH;
+        throw new Error("gateway timeout");
+      }),
+      { receiptTimeoutMs: 5 },
+    );
+    expect(res).toMatchObject({ submission: "ACCEPTED", inclusion: "UNKNOWN", execution: "UNKNOWN", status: "unconfirmed" });
+  });
+
+  it("a receipt decides inclusion and execution", async () => {
+    for (const [status, execution] of [
+      ["0x1", "SUCCESS"],
+      ["0x0", "REVERTED"],
+    ] as const) {
+      const res = await send(
+        routing((m) => (m === "eth_sendRawTransaction" ? TX_HASH : m === "eth_getTransactionReceipt" ? RECEIPT(status) : null)),
+      );
+      expect(res).toMatchObject({ submission: "ACCEPTED", inclusion: "INCLUDED", execution, status: "confirmed" });
+    }
+  });
+});
+
+describe("v1.1.9 Preflight: unavailable is not zero, and not a sponsor decision", () => {
+  const check = (report: Awaited<ReturnType<typeof runPreflightGuard>>, id: string) =>
+    report.checks.find((c) => c.id === id)!;
+
+  it("an unreadable payer fails closed and is flagged as a simulation gap", async () => {
+    const client = {
+      ...createMockClient(),
+      getCode: vi.fn(async ({ address }: { address: Address }) => {
+        if (address.toLowerCase() === PAYER.toLowerCase()) throw new Error("state pruned");
+        return "0x";
+      }),
+    } as unknown as PublicClient;
+    const report = await runPreflightGuard({ client, tx: makeBaseTx(), sender: SENDER });
+    expect(report.verdict).toBe("BLOCK");
+    expect(check(report, "payer_auth").severity).toBe("FAIL");
+    expect(check(report, "payer_auth").summary).toContain("payer code unavailable");
+    expect(check(report, "payer_auth").details?.simulationUnavailable).toBe(true);
+  });
+
+  it("a failed willPay call is 'simulation unavailable', not 'the sponsor declined'", async () => {
+    const base = createMockClient();
+    const client = {
+      ...base,
+      call: vi.fn(async (args: { to: Address }) => {
+        if (args.to.toLowerCase() === PAYER.toLowerCase()) throw new Error("fetch failed");
+        return (base.call as ReturnType<typeof vi.fn>)(args);
+      }),
+    } as unknown as PublicClient;
+    const report = await runPreflightGuard({ client, tx: makeBaseTx(), sender: SENDER });
+    expect(report.verdict).toBe("BLOCK");
+    expect(check(report, "payer_auth").summary).toContain("simulation unavailable");
+    expect(check(report, "payer_auth").summary).not.toContain("explicitly returned false");
+    expect(check(report, "payer_auth").details?.simulationUnavailable).toBe(true);
+  });
+
+  it("an explicit false from willPay is reported as the sponsor's own decision", async () => {
+    const report = await runPreflightGuard({
+      client: createMockClient({ willPayReturn: ("0x" + "00".repeat(32)) as Hex }),
+      tx: makeBaseTx(),
+      sender: SENDER,
+    });
+    expect(check(report, "payer_auth").summary).toContain("explicitly returned false");
+    expect(check(report, "payer_auth").details?.simulationUnavailable).toBeUndefined();
+  });
+
+  it("an unreadable sender balance is 'unknown', not 0", async () => {
+    const client = {
+      ...createMockClient(),
+      getBalance: vi.fn(async () => {
+        throw new Error("state pruned");
+      }),
+    } as unknown as PublicClient;
+    const report = await runPreflightGuard({ client, tx: makeBaseTx(), sender: SENDER });
+    expect(check(report, "sender_state").details?.ordinaryBalanceWei).toBe("unknown");
+    expect(report.verdict).toBe("BLOCK");
+  });
+});
+
+describe("v1.1.9 Pool monitor: unknown is not zero", () => {
+  it("an unreadable vault balance is reported as unknown, never as 0", async () => {
+    const base = createMockClient();
+    const client = {
+      ...base,
+      readContract: vi.fn(async (args: { functionName: string }) => {
+        if (args.functionName === "lockedBalanceOf") throw new Error("state pruned");
+        return (base.readContract as ReturnType<typeof vi.fn>)(args);
+      }),
+    } as unknown as PublicClient;
+    const [snap] = await snapshotSponsorPools({ client, sponsors: [{ address: PAYER }] });
+    expect(snap.lockedBalanceUnknown).toBe(true);
+    expect(snap.alerts.length).toBeGreaterThan(0);
+    expect(formatPoolSnapshotText(snap)).toContain("UNKNOWN");
+  });
+
+  it("an unreadable sponsor code leaves the payer kind unverified and says so", async () => {
+    const client = {
+      ...createMockClient(),
+      getCode: vi.fn(async () => {
+        throw new Error("state pruned");
+      }),
+    } as unknown as PublicClient;
+    const [snap] = await snapshotSponsorPools({ client, sponsors: [{ address: PAYER }] });
+    expect(snap.payerKindUnverified).toBe(true);
+    expect(snap.alerts.length).toBeGreaterThan(0);
+  });
+});
+
+describe("v1.1.9 Secret scan: public hashes and reviewed values", () => {
+  // Pseudo-random 32-byte values, so none of them looks like a test dummy.
+  const hex = (seed: number): string => {
+    let x = (seed * 2654435761) >>> 0;
+    return (
+      "0x" +
+      Array.from({ length: 64 }, () => {
+        x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+        return "0123456789abcdef"[x >>> 28];
+      }).join("")
+    );
+  };
+  const STRAY = hex(1);
+  const REVIEWED = hex(2);
+  const BLOCK = hex(3);
+
+  async function scanWith(files: Record<string, string>) {
+    const dir = await mkdtemp(join(tmpdir(), "pharos-secret-"));
+    try {
+      for (const [rel, content] of Object.entries(files)) {
+        await mkdir(dirname(join(dir, rel)), { recursive: true });
+        await writeFile(join(dir, rel), content, "utf8");
+      }
+      return await scanWorkspaceForSecrets(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+  const reasons = async (files: Record<string, string>) => (await scanWith(files)).findings.map((f) => f.reason);
+
+  it("a hash named by a txHash or blockHash field is public wherever it appears", async () => {
+    const tx = hex(4);
+    expect(
+      await reasons({
+        "report.json": `{"txHash":"${tx}","blockHash":"${BLOCK}"}`,
+        "notes.md": `pinned to ${BLOCK}; transaction ${tx}`,
+      }),
+    ).toEqual([]);
+  });
+
+  it("a 32-byte literal that nothing names is still a finding", async () => {
+    expect(await reasons({ "notes.md": `value ${STRAY}` })).toEqual([expect.stringContaining("1 unexplained")]);
+  });
+
+  it("the reviewed list accepts exactly its own values, nothing more from the same file", async () => {
+    expect(
+      await reasons({
+        "evidence/reviewed-hex.txt": `${REVIEWED}  # event topic of a public log\n`,
+        "evidence/chain.json": `{"topics":["${REVIEWED}"],"other":"${STRAY}"}`,
+      }),
+    ).toEqual([expect.stringContaining("1 unexplained")]);
+  });
+
+  it("a reviewed value assigned to a key-like name is still a finding", async () => {
+    expect(
+      await reasons({
+        "evidence/reviewed-hex.txt": `${REVIEWED}\n`,
+        "config.json": `{"senderPrivateKey": "${REVIEWED}"}`,
+      }),
+    ).toContain("Contains a 32-byte hex assigned to a private/secret key name");
+  });
+
+  it("the repository itself scans clean, reviewed list included", async () => {
+    const result = await scanWorkspaceForSecrets(join(import.meta.dirname, ".."));
+    expect(result.findings).toEqual([]);
+    expect(result.passed).toBe(true);
   });
 });

@@ -21,6 +21,12 @@ export interface SecretScanResult {
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "coverage"]);
 const IGNORED_FILES = new Set([".env", ".env.local"]);
+/**
+ * Public 32-byte values that no key name identifies (signature components of
+ * sent transactions, event topics), reviewed by hand. One `<0x…64 hex>` per
+ * line; `#` starts a comment. Only the exact listed values are accepted.
+ */
+const REVIEWED_HEX_FILE = join("evidence", "reviewed-hex.txt");
 const TEXT_EXTS = new Set([
   ".ts",
   ".js",
@@ -39,9 +45,9 @@ const TEXT_EXTS = new Set([
 const HARDCODED_KEY_ASSIGNMENT =
   /(PRIVATE_KEY_[A-Z0-9_]*|ACCOUNT_[A-Z0-9_]*_PRIVATE_KEY|MICRO_POOL_[A-Z0-9_]*_KEY)\s*[:=]\s*["']?(0x)?[0-9a-fA-F]{64}["']?/;
 
-/** Broader key-name assignment: `privateKey =`, `"secret_key":`, `senderPrivateKey:` etc. */
+/** Broader key-name assignment: `privateKey =`, `"secret_key":`, `senderPrivateKey:` etc. The optional closing quote covers JSON keys. */
 const GENERIC_KEY_ASSIGNMENT =
-  /\b\w*(?:private|secret)[_]?key\w*\s*[:=]\s*["']?(0x[0-9a-fA-F]{64}|[0-9a-fA-F]{64})/gi;
+  /\b\w*(?:private|secret)[_]?key\w*["']?\s*[:=]\s*["']?(0x[0-9a-fA-F]{64}|[0-9a-fA-F]{64})/gi;
 
 /** Obviously-dummy repeated-pattern keys (`0x1111…`, `0xabab…`, `0x0123456789abcdef…`) used as test fixtures. */
 function isDummyKeyHex(hex: string): boolean {
@@ -71,12 +77,27 @@ function isKnownSafeHexContext(content: string, matchIndex: number, literal: str
 
   return (
     /\/tx\/$/.test(immediatePrefix) ||
-    /"(?:txhash|transactionhash|blockhash)"\s*:\s*"$/.test(immediatePrefix) ||
+    /"(?:txhash|transactionhash|blockhash|manifestsha256)"\s*:\s*"$/.test(immediatePrefix) ||
     /\*\*tx hash:\*\*\s*\[`$/.test(immediatePrefix) ||
     /target_(?:valid|revert)_calldata\s*=\s*$/.test(immediatePrefix) ||
     /0xa444f5e9$/.test(immediatePrefix) ||
     /secp256k1_[a-z_]*\s*=\s*$/.test(immediatePrefix)
   );
+}
+
+/** The hand-reviewed public values of `evidence/reviewed-hex.txt`; empty when the file is absent. */
+async function loadReviewedHex(rootDir: string): Promise<Set<string>> {
+  try {
+    const raw = await readFile(join(rootDir, REVIEWED_HEX_FILE), "utf8");
+    return new Set(
+      raw
+        .split(/\r?\n/)
+        .map((line) => line.split("#")[0]!.trim().toLowerCase())
+        .filter((line) => /^0x[0-9a-f]{64}$/.test(line)),
+    );
+  } catch {
+    return new Set();
+  }
 }
 
 function isTextCandidate(name: string): boolean {
@@ -116,16 +137,20 @@ async function loadLocalEnvSecrets(rootDir: string): Promise<string[]> {
  * Recursively scans a workspace (excluding `.env`, `node_modules/`, `dist/`, `.git/`)
  * for leaked private key values or hardcoded key assignments.
  *
- * Two passes: first collect every known transaction hash (JSON txHash fields +
- * `/tx/<hash>` explorer URLs across all scanned files), then flag any unexplained
- * 32-byte hex literal outside those safe contexts — in code AND docs (M3 fix:
- * docs are no longer warning-only). Literals belonging to the known-tx-hash set
- * are safe in any position (e.g. README boundary tables).
+ * Two passes: first collect every known public hash (JSON `txHash`,
+ * `transactionHash` and `blockHash` fields plus `/tx/<hash>` explorer URLs
+ * across all scanned files) and the hand-reviewed values, then flag any
+ * unexplained 32-byte hex literal outside those — in code AND docs (M3 fix:
+ * docs are no longer warning-only). Literals belonging to the known-hash sets
+ * are safe in any position (e.g. README boundary tables). The reviewed list
+ * only exempts a standalone literal: the private-key assignment checks below
+ * run regardless of it.
  */
 export async function scanWorkspaceForSecrets(
   rootDir: string,
 ): Promise<SecretScanResult> {
   const configuredSecrets = await loadLocalEnvSecrets(rootDir);
+  const reviewedHex = await loadReviewedHex(rootDir);
   const findings: SecretFinding[] = [];
   const warnings: SecretFinding[] = [];
   const files: Array<{ relPath: string; content: string }> = [];
@@ -150,15 +175,15 @@ export async function scanWorkspaceForSecrets(
 
   await collect(rootDir);
 
-  const knownTxHashes = new Set<string>();
+  const knownHashes = new Set<string>();
   for (const { content } of files) {
     for (const m of content.matchAll(
-      /"(?:txhash|transactionhash)"\s*:\s*"(0x[0-9a-fA-F]{64})"/gi,
+      /"(?:txhash|transactionhash|blockhash)"\s*:\s*"(0x[0-9a-fA-F]{64})"/gi,
     )) {
-      knownTxHashes.add(m[1]!.toLowerCase());
+      knownHashes.add(m[1]!.toLowerCase());
     }
     for (const m of content.matchAll(/\/tx\/(0x[0-9a-fA-F]{64})\b/gi)) {
-      knownTxHashes.add(m[1]!.toLowerCase());
+      knownHashes.add(m[1]!.toLowerCase());
     }
   }
 
@@ -203,7 +228,8 @@ export async function scanWorkspaceForSecrets(
       let m: RegExpExecArray | null;
       while ((m = STANDALONE_HEX_64.exec(content)) !== null) {
         const literal = m[0];
-        if (knownTxHashes.has(literal.toLowerCase())) continue;
+        const lowerHex = literal.toLowerCase();
+        if (knownHashes.has(lowerHex) || reviewedHex.has(lowerHex)) continue;
         if (!isKnownSafeHexContext(content, m.index, literal)) {
           suspiciousCount++;
         }
