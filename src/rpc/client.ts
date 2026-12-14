@@ -198,16 +198,159 @@ export async function resolvePendingNonce(
   }
 }
 
+export type NonceSlotState = "IN_FLIGHT" | "COMMITTED" | "UNKNOWN";
+
+export interface NonceSlotRecord {
+  state: NonceSlotState;
+  txHash?: Hex;
+  updatedAt: number;
+}
+
+export interface NonceReservationResult {
+  reserved: boolean;
+  state?: NonceSlotState;
+  txHash?: Hex;
+  reason?: string;
+}
+
+/**
+ * Coordinates `(sender, nonce)` slot reservations before broadcast so concurrent
+ * or repeated `guardedSend` calls cannot race on the same nonce.
+ *
+ * Implementations in this package are **in-process only** (memory-backed, lost on
+ * restart). Multi-process relayers MUST supply a custom `NonceCoordinator` backed
+ * by external storage (e.g. Redis/Postgres lease) or serialize per-sender sends.
+ */
+export interface NonceCoordinator {
+  /**
+   * Atomically reserves `(sender, nonce)` before preflight/broadcast.
+   * Returns `{ reserved: false, ... }` when the slot is already IN_FLIGHT,
+   * COMMITTED (accepted by a node), or UNKNOWN (ambiguous send outcome).
+   */
+  tryReserve(sender: Address, nonce: bigint): NonceReservationResult;
+  /**
+   * Releases a slot when no transaction was accepted (e.g. preflight blocked,
+   * explicit node rejection, or after the caller has verified non-inclusion).
+   */
+  release(sender: Address, nonce: bigint): void;
+  /**
+   * Transitions an active reservation to a sticky terminal/ambiguous state:
+   * - `COMMITTED`: accepted by a node (do not reuse this nonce).
+   * - `UNKNOWN`: send errored ambiguously (caller must verify `txHash` on-chain
+   *   before explicitly calling `release`).
+   */
+  mark(
+    sender: Address,
+    nonce: bigint,
+    state: "COMMITTED" | "UNKNOWN",
+    txHash?: Hex,
+  ): void;
+  /** Inspects the current slot record for `(sender, nonce)`, if any. */
+  inspect?(sender: Address, nonce: bigint): NonceSlotRecord | undefined;
+}
+
+/**
+ * Thrown by `guardedSend` when `(sender, nonce)` is already reserved in-flight,
+ * already committed, or locked in an `UNKNOWN` outcome awaiting on-chain verification.
+ */
+export class NonceReservationError extends Error {
+  readonly code = "NONCE_SLOT_RESERVED" as const;
+  constructor(
+    readonly sender: Address,
+    readonly nonce: bigint,
+    readonly slotState: NonceSlotState,
+    readonly existingTxHash?: Hex,
+    detail?: string,
+  ) {
+    const hashSuffix = existingTxHash ? ` (txHash ${existingTxHash})` : "";
+    const extra = detail ? ` — ${detail}` : "";
+    super(
+      `Nonce slot (${sender}, nonce=${nonce}) is already reserved in state ${slotState}${hashSuffix}${extra}`,
+    );
+    this.name = "NonceReservationError";
+  }
+}
+
+/**
+ * Memory-only in-process `NonceCoordinator` tracking exact `(sender, nonce)` slots.
+ * Safe for single-process concurrency; multi-process relayers must coordinate externally.
+ */
+export class InProcessNonceCoordinator implements NonceCoordinator {
+  private readonly slots = new Map<string, NonceSlotRecord>();
+
+  private key(sender: Address, nonce: bigint): string {
+    return `${sender.toLowerCase()}:${nonce.toString()}`;
+  }
+
+  tryReserve(sender: Address, nonce: bigint): NonceReservationResult {
+    const k = this.key(sender, nonce);
+    const existing = this.slots.get(k);
+    if (existing) {
+      const reason =
+        existing.state === "IN_FLIGHT"
+          ? "another guardedSend call is currently in-flight for this nonce"
+          : existing.state === "COMMITTED"
+            ? "a transaction with this nonce was already accepted by the node"
+            : "a prior send attempt ended in UNKNOWN state — check txHash on-chain before releasing this nonce";
+      return {
+        reserved: false,
+        state: existing.state,
+        txHash: existing.txHash,
+        reason,
+      };
+    }
+    this.slots.set(k, { state: "IN_FLIGHT", updatedAt: Date.now() });
+    return { reserved: true };
+  }
+
+  release(sender: Address, nonce: bigint): void {
+    this.slots.delete(this.key(sender, nonce));
+  }
+
+  mark(
+    sender: Address,
+    nonce: bigint,
+    state: "COMMITTED" | "UNKNOWN",
+    txHash?: Hex,
+  ): void {
+    this.slots.set(this.key(sender, nonce), {
+      state,
+      txHash,
+      updatedAt: Date.now(),
+    });
+  }
+
+  inspect(sender: Address, nonce: bigint): NonceSlotRecord | undefined {
+    return this.slots.get(this.key(sender, nonce));
+  }
+
+  /** Clears all tracked slots for `sender` (or all senders if omitted). */
+  clear(sender?: Address): void {
+    if (!sender) {
+      this.slots.clear();
+      return;
+    }
+    const prefix = `${sender.toLowerCase()}:`;
+    for (const k of this.slots.keys()) {
+      if (k.startsWith(prefix)) this.slots.delete(k);
+    }
+  }
+}
+
 /**
  * In-process nonce reservation on top of {@link resolvePendingNonce}.
  * Concurrent callers in the same process receive distinct, monotonically
  * increasing nonces instead of all assuming the same pending nonce.
+ * Also implements {@link NonceCoordinator} so it can be passed directly into
+ * `guardedSend({ nonceCoordinator })`.
+ *
  * Reservations are memory-only: they do not survive restarts and do not
  * coordinate across processes (callers needing multi-process safety must
- * serialize nonce allocation themselves).
+ * serialize nonce allocation or provide an external `NonceCoordinator`).
  */
-export class PendingNonceManager {
+export class PendingNonceManager implements NonceCoordinator {
   private readonly reserved = new Map<string, number>();
+  private readonly coordinator = new InProcessNonceCoordinator();
 
   constructor(private readonly client: PublicClient) {}
 
@@ -229,8 +372,38 @@ export class PendingNonceManager {
     return this.reserved.get(address.toLowerCase());
   }
 
+  tryReserve(sender: Address, nonce: bigint): NonceReservationResult {
+    return this.coordinator.tryReserve(sender, nonce);
+  }
+
+  release(sender: Address, nonce: bigint): void {
+    this.coordinator.release(sender, nonce);
+  }
+
+  mark(
+    sender: Address,
+    nonce: bigint,
+    state: "COMMITTED" | "UNKNOWN",
+    txHash?: Hex,
+  ): void {
+    this.coordinator.mark(sender, nonce, state, txHash);
+    const key = sender.toLowerCase();
+    const num = Number(nonce);
+    if (Number.isSafeInteger(num)) {
+      const prev = this.reserved.get(key);
+      if (prev === undefined || num > prev) {
+        this.reserved.set(key, num);
+      }
+    }
+  }
+
+  inspect(sender: Address, nonce: bigint): NonceSlotRecord | undefined {
+    return this.coordinator.inspect(sender, nonce);
+  }
+
   /** Drops in-process reservations for `address` (e.g. after a fatal send error). */
   clear(address: Address): void {
     this.reserved.delete(address.toLowerCase());
+    this.coordinator.clear(address);
   }
 }
