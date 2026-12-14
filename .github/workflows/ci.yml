@@ -42,7 +42,7 @@ jobs:
             const files = require("./pack.json")[0].files.map((f) => f.path);
             console.log(files.join("\n"));
             const bad = files.filter((f) => /^(tests|src|examples|reports|\.github)\//.test(f) || /(^|\/)\.env/.test(f));
-            const needed = ["dist/cli.js", "dist/index.js", "evidence/historical-manifest.json", "evidence/chain-evidence.json", "evidence/checksums.sha256"];
+            const needed = ["dist/cli.js", "dist/index.js", "evidence/historical-manifest.json", "evidence/chain-evidence.json", "evidence/block-activity.json", "evidence/checksums.sha256"];
             const missing = needed.filter((f) => !files.includes(f));
             if (bad.length || missing.length) {
               console.error("Unexpected:", bad, "Missing:", missing);
