@@ -275,9 +275,39 @@ export function encodeSponsoredTx(tx: SponsoredTxSigned): Hex {
 }
 
 /**
- * Decodes a raw EIP-2718 0x53 transaction envelope, strictly checking the 14-field layout.
+ * Validates ECDSA signature parameters on a decoded/signed 0x53 transaction
+ * against EIP-2 low-s and secp256k1 bounds. Returns `null` when valid or an
+ * error description otherwise.
  */
-export function decodeSponsoredTx(rawHex: Hex): SponsoredTxSigned {
+export function validateSponsoredTxSignature(
+  tx: Pick<SponsoredTxSigned, "yParity" | "r" | "s">,
+): string | null {
+  return validateEcdsaSignature(tx.yParity, tx.r, tx.s);
+}
+
+export interface DecodeSponsoredTxOptions {
+  /**
+   * Enforce secp256k1 bounds and EIP-2 low-s on `(yParity, r, s)` at decode time.
+   * Defaults to `true` so `decodeSponsoredTx` matches `encodeSponsoredTx` and
+   * never silently returns a transaction with a malformed or high-s signature.
+   *
+   * Pass `{ validateSignature: false }` ONLY for raw structural inspection;
+   * callers opting out MUST call `validateSponsoredTxSignature` or `recoverSender`
+   * before trusting the decoded transaction.
+   */
+  validateSignature?: boolean;
+}
+
+/**
+ * Decodes a raw EIP-2718 0x53 transaction envelope, strictly checking the 14-field
+ * RLP layout, spec field bounds, and (by default) ECDSA signature parameter bounds
+ * including EIP-2 low-s.
+ */
+export function decodeSponsoredTx(
+  rawHex: Hex,
+  options: DecodeSponsoredTxOptions = {},
+): SponsoredTxSigned {
+  const { validateSignature = true } = options;
   const bytes = hexToBytes(rawHex);
   if (bytes.length < 2 || bytes[0] !== SPONSORED_TX_TYPE) {
     throw new Error(
@@ -365,6 +395,12 @@ export function decodeSponsoredTx(rawHex: Hex): SponsoredTxSigned {
   const errs = validateSponsoredTxFields(tx);
   if (errs.length > 0) {
     throw new Error(`Decoded 0x53 tx violates spec: ${errs.join("; ")}`);
+  }
+  if (validateSignature) {
+    const sigErr = validateSponsoredTxSignature(tx);
+    if (sigErr) {
+      throw new Error(`Invalid sender signature: ${sigErr}`);
+    }
   }
   return tx;
 }

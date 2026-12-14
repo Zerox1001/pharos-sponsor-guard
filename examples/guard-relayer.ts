@@ -58,7 +58,10 @@ export async function guardSponsoredRequest(params: {
 
   const vaultCheck = report.checks.find((c) => c.id === "vault_eligibility");
   const vaultNotPass = vaultCheck && vaultCheck.severity !== "PASS";
-  const warnBlocked = !params.allowWarn && report.verdict !== "ALLOW";
+  const blockingWarn = report.checks.some(
+    (c) => c.severity === "WARN" && c.id !== "sender_decline_gas",
+  );
+  const warnBlocked = !params.allowWarn && report.verdict === "WARN" && blockingWarn;
 
   if (report.verdict === "BLOCK" || vaultNotPass || warnBlocked) {
     const reasons = report.checks
@@ -66,7 +69,7 @@ export async function guardSponsoredRequest(params: {
         (c) =>
           c.severity === "FAIL" ||
           (c.id === "vault_eligibility" && c.severity !== "PASS") ||
-          (warnBlocked && c.severity === "WARN"),
+          (warnBlocked && c.severity === "WARN" && c.id !== "sender_decline_gas"),
       )
       .map((c) => `${c.id}: ${c.summary}`);
     return { approved: false, reasons, report };

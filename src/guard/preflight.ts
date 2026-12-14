@@ -238,6 +238,58 @@ export async function runPreflightGuard(
     },
   });
 
+  // ── 2b. Sender Decline-Gas Reserve (advisory WARN only) ──────────────────
+  // On Atlantic 0x53, if a sponsor declines at execution time, the transaction
+  // is still included with status=0 and the sender pays gas from its ordinary
+  // balance. Warn (never FAIL) when ordinary balance < value + worst-case gas
+  // so valid sponsor-approved gasless transactions remain usable.
+  const worstCaseDeclineGasWei = tx.gasLimit * tx.maxFeePerGas;
+  const recommendedMinimumBalanceWei = tx.value + worstCaseDeclineGasWei;
+  if (senderBalance === null) {
+    checks.push({
+      id: "sender_decline_gas",
+      label: "Sender Decline-Gas Reserve",
+      severity: "WARN",
+      summary: `sender ordinary balance unavailable — cannot verify decline-gas reserve (recommended minimum ${formatEther(recommendedMinimumBalanceWei)} PROS = tx.value + worst-case gas)`,
+      details: {
+        ordinaryBalanceWei: "unknown",
+        valueWei: tx.value.toString(),
+        worstCaseDeclineGasWei: worstCaseDeclineGasWei.toString(),
+        recommendedMinimumBalanceWei: recommendedMinimumBalanceWei.toString(),
+        shortfallWei: "unknown",
+      },
+    });
+  } else if (senderBalance < recommendedMinimumBalanceWei) {
+    const shortfallWei = recommendedMinimumBalanceWei - senderBalance;
+    checks.push({
+      id: "sender_decline_gas",
+      label: "Sender Decline-Gas Reserve",
+      severity: "WARN",
+      summary: `sender ordinary balance (${formatEther(senderBalance)} PROS) covers ${senderBalance >= tx.value ? "tx.value" : "less than tx.value"} but is below tx.value + worst-case decline gas (${formatEther(recommendedMinimumBalanceWei)} PROS; shortfall ${formatEther(shortfallWei)} PROS) — if the sponsor declines at execution, the sender must fund decline gas`,
+      details: {
+        ordinaryBalanceWei: senderBalance.toString(),
+        valueWei: tx.value.toString(),
+        worstCaseDeclineGasWei: worstCaseDeclineGasWei.toString(),
+        recommendedMinimumBalanceWei: recommendedMinimumBalanceWei.toString(),
+        shortfallWei: shortfallWei.toString(),
+      },
+    });
+  } else {
+    checks.push({
+      id: "sender_decline_gas",
+      label: "Sender Decline-Gas Reserve",
+      severity: "PASS",
+      summary: `ordinaryBalance (${formatEther(senderBalance)} PROS) covers tx.value + worst-case decline gas (${formatEther(recommendedMinimumBalanceWei)} PROS)`,
+      details: {
+        ordinaryBalanceWei: senderBalance.toString(),
+        valueWei: tx.value.toString(),
+        worstCaseDeclineGasWei: worstCaseDeclineGasWei.toString(),
+        recommendedMinimumBalanceWei: recommendedMinimumBalanceWei.toString(),
+        shortfallWei: "0",
+      },
+    });
+  }
+
   // ── 3. SponsorRegistry Vault Eligibility ─────────────────────────────────
   const [payerCode, lockedBalance, withdrawal, registryPaused, vaultMaxGasPrice] =
     await Promise.all([
