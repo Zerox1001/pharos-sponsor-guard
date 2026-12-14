@@ -1,6 +1,6 @@
 # Submission Fields — Pharos Sponsor Guard `v1.1.10`
 
-**Target form:** https://forms.gle/MZh3wVj4VYKg8qb36 *(do not auto-submit; review and paste manually after publishing `v1.1.10`)*
+**Target form:** https://forms.gle/MZh3wVj4VYKg8qb36 *(archive reference for published `v1.1.10`; see `SUBMISSION_FIELDS_v1.1.11.md` for the `v1.1.11` hardening release candidate)*
 
 ## 1. Project Name
 `Pharos Sponsor Guard` (`pharos-sponsor-guard`)
@@ -12,10 +12,10 @@ Track 2 — Reusable preflight tool or SDK
 `https://github.com/Zerox1001/pharos-sponsor-guard`
 
 ## 4. Release Tag & Commit
-- **Target release tag:** `v1.1.10` *(local release candidate; publish to GitHub before submitting)*
+- **Published release tag:** `v1.1.10` (`6f01aa295f668220b0cf878830c3ea7dbe025c3a`, CI run `49122588474` PASS across Node 22/24/26)
 - **Previous baseline tag:** `v1.1.9` (`f1143b850a90e7d1ead75d97a4d3059250c7f836`)
 - **Historical evidence producer:** `v1.1.0` (`8335bf3fcc800bee802396c7a9c4c5b7b8acef6f`)
-- **Proof link (after tag publish):** `https://github.com/Zerox1001/pharos-sponsor-guard/blob/v1.1.10/SUBMISSION_PROOF.md`
+- **Proof link:** `https://github.com/Zerox1001/pharos-sponsor-guard/blob/v1.1.10/SUBMISSION_PROOF.md`
 
 ## 5. 50-Word Summary
 Pharos Sponsor Guard is a reusable TypeScript SDK and CLI for Pharos native `0x53` sponsored transactions. It detects predictable revert-drain and policy rejections before broadcast (`runPreflightGuard`, `guardedSend`), reconciles post-inclusion gas liability with explicit confidence tiers (`attributeTransactionFee`), monitors `SponsorRegistry` vaults, and replays six confirmed Atlantic transactions keylessly.

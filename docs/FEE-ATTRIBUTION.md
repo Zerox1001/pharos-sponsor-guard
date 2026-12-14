@@ -76,15 +76,27 @@ gathers the observations over RPC, and
 unchanged. A minimal adapter for a payer with another event scheme is in
 [`examples/custom-adapter.ts`](../examples/custom-adapter.ts).
 
-## Known limitations
+## Known limitations & conservative rules (v1.1.11)
 
+- **Same-block sibling contamination:** When full block transactions are
+  available, `collectAttributionEvidence` checks whether any sibling transaction
+  in the containing block touches the same sender (`from`/`to`), the same payer
+  (`payer`/`to`/`from`), or `SponsorRegistry` (`to`/`from`). If
+  transaction-specific evidence (`QuotaReserved` log or a valid execution trace)
+  is absent and conflicting same-block activity is present, the engine
+  conservatively returns `SPONSORED_UNRESOLVED` (`feeBearer: "UNRESOLVED"`,
+  reason `SAME_BLOCK_ACTIVITY_AMBIGUOUS`) instead of settling from N−1/N
+  aggregate deltas.
+- **Trace shape support & limits:** `parseSponsorTrace` supports both custom
+  top-level `sponsorWillPay` frames and standard nested Geth `callTracer` trees
+  matching `(payer, willPay selector 0x1e0cf379)`. Only canonical 32-byte ABI
+  boolean outputs are accepted; multiple matching frames are treated as
+  `INCOMPLETE` (ambiguous). Because the public Pharos Atlantic RPC refuses
+  `debug_traceTransaction` with HTTP 403, trace parsing is validated against
+  synthetic fixtures rather than a live tracing node.
 - Public RPCs prune archive state and often disable tracing; standalone
   attribution of old hashes may legitimately end at `SPONSORED_UNRESOLVED`.
   Passing a pre/post snapshot (as the verification runner does) restores
   decidability without archive access.
-- Block-level deltas aggregate *all* of a sender's / payer's same-block
-  activity. The priority order above (trace > log > quota > deltas) plus
-  contradiction detection is the mitigation; snapshots taken tightly around
-  a single broadcast are the most reliable inputs.
 - `feeBearer` for unresolved cases is reported as `UNRESOLVED` with the
   decision source, never coerced to a guess.

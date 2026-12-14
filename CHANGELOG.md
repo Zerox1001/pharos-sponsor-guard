@@ -3,6 +3,22 @@
 All notable changes are documented here. This project follows the Atlantic
 testnet v0.19.0 sponsored-transaction (type 0x53) specification conventions.
 
+## [1.1.11] — 14 Dec 2026
+
+**Release title: Audit Hardening — Nonce Coordination, Same-Block Conservatism, Trace Parsing & Codec Strictness.**
+
+Focused hardening release on top of `v1.1.10` (`6f01aa295f668220b0cf878830c3ea7dbe025c3a`). Broadcasts no transactions, consumes zero quota, and leaves all protected `v1.1.0` historical evidence files byte-for-byte identical.
+
+### Fixed
+
+- **Nonce coordination in `guardedSend`:** Added `NonceCoordinator`, `InProcessNonceCoordinator`, and `NonceReservationError` (and implemented `NonceCoordinator` on `PendingNonceManager`). `guardedSend` reserves `(sender, tx.nonce)` before preflight/broadcast without mutating `tx.nonce`, blocks same-process concurrent sends on the same nonce, releases on preflight block or explicit node rejection (`submission === "REJECTED"`), and keeps reservations sticky on `ACCEPTED` and `UNKNOWN` outcomes until verified.
+- **Conservative same-block fee attribution:** `collectAttributionEvidence` inspects sibling transactions in the containing block for same-sender, same-payer, and `SponsorRegistry` activity (`sameBlockActivity`). When transaction-specific evidence (`QuotaReserved` log or valid trace) is absent and conflicting same-block activity exists, `interpretAttributionEvidence` returns `SPONSORED_UNRESOLVED` (`feeBearer: "UNRESOLVED"`, reason `SAME_BLOCK_ACTIVITY_AMBIGUOUS`) rather than settling from aggregate deltas. Also tightened `ChallengeSponsorAdapter` so unavailable (`null`) or non-negative vault deltas never infer sponsor payment.
+- **Hardened trace parsing (`parseSponsorTrace`):** Supports both custom top-level `sponsorWillPay` frames and standard nested Geth `callTracer` trees matching `(payer, willPay selector)`. Enforces canonical 32-byte boolean outputs, maps frame errors/reverts to declined with preserved reasons, and conservatively treats multiple matching frames as `INCOMPLETE` (ambiguous).
+- **Sender decline-gas reserve warning:** Added advisory `sender_decline_gas` preflight check (`WARN` when ordinary balance covers `tx.value` but not `tx.value + gasLimit × maxFeePerGas`; `PASS` when covered). Does not block otherwise valid sponsor-approved transactions in `guardedSend`.
+- **Strict `decodeSponsoredTx` signature validation:** `decodeSponsoredTx` now enforces secp256k1 bounds and EIP-2 low-s by default (matching `encodeSponsoredTx`), with an explicit `{ validateSignature: false }` opt-out for raw structural inspection and a standalone `validateSponsoredTxSignature` helper.
+- **Legacy `broadcastState` clarity:** Explicitly deprecated legacy `broadcastState` in favor of the authoritative `submission`, `inclusion`, and `execution` lifecycle fields, documenting why `broadcastState: "UNKNOWN"` coexists with `submission: "REJECTED"` on post-sign node rejections for pre-v1.1.9 compatibility.
+- **Documentation & submission-field alignment:** Removed stale "local release candidate" wording from `SUBMISSION_FIELDS_v1.1.10.md`, added `SUBMISSION_FIELDS_v1.1.11.md`, updated test counts (`174` across 7 files), and synchronized version metadata across `package.json`, `package-lock.json`, `src/cli.ts`, and docs.
+
 ## [1.1.10] — 13 Dec 2026
 
 **Release title: Financial Reconciliation & Evidence Precision.**

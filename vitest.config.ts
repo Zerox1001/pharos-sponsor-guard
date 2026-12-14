@@ -2,6 +2,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
+    include: ["tests/**/*.test.ts"],
     coverage: {
       include: ["src/**/*.ts", "examples/**/*.ts"],
       // The CLI entry point only runs as a child process (tests/cli.test.ts), which

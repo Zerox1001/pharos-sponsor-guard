@@ -26,6 +26,7 @@ import {
   signSponsoredTxAsSender,
   validateEcdsaSignature,
   validateSponsoredTxFields,
+  validateSponsoredTxSignature,
   type SponsoredTxUnsigned,
 } from "../src/protocol/tx0x53.js";
 
@@ -366,18 +367,39 @@ describe("0x53 malformed-input rejection", () => {
     expect(() => decodeSponsoredTx(withField(11, "0x02"))).toThrow(/y_parity/);
   });
 
-  it("decodes r=0 structurally but rejects it at sender recovery", async () => {
-    const decoded = decodeSponsoredTx(withField(12, "0x"));
-    expect(decoded.r).toBe(0n);
-    await expect(
-      recoverSender({ ...decoded, r: 0n }),
-    ).rejects.toThrow();
+  it("rejects r=0, s=0, and out-of-range ECDSA signature parameters by default at decode time", () => {
+    expect(() => decodeSponsoredTx(withField(12, "0x"))).toThrow(/Invalid sender signature: r must be/);
+    expect(() => decodeSponsoredTx(withField(13, "0x"))).toThrow(/Invalid sender signature: s must be/);
+    expect(() => decodeSponsoredTx(withField(12, ("0x" + "ff".repeat(32)) as Hex))).toThrow(
+      /Invalid sender signature: r must be/,
+    );
   });
 
-  it("rejects a high-s signature at sender recovery", async () => {
-    const decoded = decodeSponsoredTx(
-      withField(13, ("0x" + "ff".repeat(32)) as Hex),
+  it("rejects a high-s signature by default at decode time, and allows opt-out structural decode that still fails recovery", async () => {
+    const highSHex = `0x${(SECP256K1_HALF_N + 1n).toString(16).padStart(64, "0")}` as Hex;
+    const rawHighS = withField(13, highSHex);
+
+    // Default strict decode rejects high-s immediately (matches encodeSponsoredTx)
+    expect(() => decodeSponsoredTx(rawHighS)).toThrow(/low-s/);
+    expect(() => decodeSponsoredTx(withField(13, ("0x" + "ff".repeat(32)) as Hex))).toThrow(
+      /Invalid sender signature/,
     );
-    await expect(recoverSender(decoded)).rejects.toThrow(/low-s|Invalid sender/);
+
+    // Explicit structural opt-out still fails validateSponsoredTxSignature and recoverSender
+    const structural = decodeSponsoredTx(rawHighS, { validateSignature: false });
+    expect(structural.s).toBe(SECP256K1_HALF_N + 1n);
+    expect(validateSponsoredTxSignature(structural)).toContain("low-s");
+    await expect(recoverSender(structural)).rejects.toThrow(/low-s|Invalid sender/);
+
+    const structuralZeroR = decodeSponsoredTx(withField(12, "0x"), {
+      validateSignature: false,
+    });
+    expect(structuralZeroR.r).toBe(0n);
+    expect(validateSponsoredTxSignature(structuralZeroR)).toContain("r must be");
+    await expect(recoverSender(structuralZeroR)).rejects.toThrow(/Invalid sender/);
+
+    // Valid signature passes both strict decode and validateSponsoredTxSignature
+    const valid = decodeSponsoredTx(RAW);
+    expect(validateSponsoredTxSignature(valid)).toBeNull();
   });
 });

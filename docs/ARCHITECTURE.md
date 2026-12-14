@@ -82,15 +82,25 @@ src/protocol/        tx0x53.ts (RLP codec, digests, signing, recovery)
 1. **Never guess fees.** Missing/contradictory evidence → `SPONSORED_UNRESOLVED`.
    A value that could not be observed is `null` or `UNKNOWN`, never `0`.
 2. **Never broadcast on uncertainty.** Preflight BLOCK, vault WARN/FAIL/unknown,
-   or nonce mismatch all stop `guardedSend` before signing.
-3. **Simulation is advisory.** A passing `eth_call` is evidence about current
+   nonce mismatch, or an already-reserved `(sender, nonce)` slot all stop
+   `guardedSend` before signing. Only the advisory `sender_decline_gas` WARN
+   permits an otherwise valid sponsor-approved gasless send to proceed.
+   `guardedSend` never mutates `tx.nonce`; callers should use the authoritative
+   `submission`, `inclusion`, and `execution` fields (legacy `broadcastState`
+   is deprecated and retained only for backward compatibility).
+   Multi-process relayers must supply an external `NonceCoordinator`.
+3. **Strict 0x53 decode by default.** `decodeSponsoredTx` validates secp256k1
+   bounds and EIP-2 low-s by default (matching `encodeSponsoredTx`); callers
+   needing raw structural decoding must pass `{ validateSignature: false }` and
+   explicitly call `validateSponsoredTxSignature` or `recoverSender`.
+4. **Simulation is advisory.** A passing `eth_call` is evidence about current
    state, not a guarantee of inclusion-time execution.
-4. **Historical evidence is immutable.** The v1.1.0 proof is labeled and never
+5. **Historical evidence is immutable.** The v1.1.0 proof is labeled and never
    regenerated; later releases verify *against* it, refuse its paths as
    outputs, and hash it on every run.
-5. **No secrets in process memory beyond the call.** Keys arrive via env/call
+6. **No secrets in process memory beyond the call.** Keys arrive via env/call
    parameters and are never logged by the library; the repo ships a
    pattern-based secret scanner as a seatbelt (its limits are in
    [SECURITY.md](./SECURITY.md)).
-6. **One status vocabulary.** A check is `PASS`, `FAIL`, `INCONCLUSIVE` or
+7. **One status vocabulary.** A check is `PASS`, `FAIL`, `INCONCLUSIVE` or
    `NOT_EXECUTED`; a check that could not be run is never reported as passed.

@@ -78,15 +78,35 @@ only; the private-key assignment rules run regardless of it.
 
 1. **TOCTOU:** state (nonce, quota, vault, target) can change between
    preflight and inclusion. Preflight reduces, never eliminates, this window.
-2. **Multi-process nonce races** are out of scope for the in-process manager;
-   serialize senders per account across processes.
+2. **Multi-process nonce races:** `InProcessNonceCoordinator` and
+   `PendingNonceManager` coordinate `(sender, nonce)` slots in-process only
+   (memory-backed, reset on process restart). Multi-process relayers MUST
+   supply a distributed `NonceCoordinator` (e.g. Redis/Postgres lease) or
+   serialize per-sender sends externally.
 3. **Archive dependence:** standalone attribution without snapshots/logs may
    legitimately end at `SPONSORED_UNRESOLVED` on pruned public RPCs.
 4. **Traces unavailable on the public RPC.** `debug_traceTransaction` answers
-   HTTP 403 there. A1 and A2 are therefore `CORROBORATED`, not `CONFIRMED`;
-   the confidence field says which.
+   HTTP 403 there. Both `sponsorWillPay` and nested `callTracer` parsers in
+   `parseSponsorTrace` are validated against synthetic unit-test fixtures,
+   not against a live tracing node. A1 and A2 remain `CORROBORATED`, not
+   `CONFIRMED`; the confidence field says which.
 5. **The sponsor vault is shared.** Its movement over the historical window
    is not fully explained by the six recorded transactions; the residual is
-   reported as `UNEXPLAINED`.
-6. **Live-send paths were not executed for v1.1.9.** They spend quota. They
-   are covered by tests against an in-process RPC only.
+   reported as `UNEXPLAINED`. In multi-transaction blocks, sibling activity
+   touching the same sender, same payer, or `SponsorRegistry` causes
+   attribution without transaction-specific evidence to return
+   `SPONSORED_UNRESOLVED` (`SAME_BLOCK_ACTIVITY_AMBIGUOUS`).
+6. **Live-send paths were not executed for v1.1.9–v1.1.11.** They spend quota.
+   They are covered by deterministic tests against mocked / in-process RPCs only.
+
+## v1.1.11 Hardening Audit Findings & Regression Coverage
+
+| # | Hardening Item | Fix Summary | Regression Tests |
+|---|---|---|---|
+| 1 | Nonce coordination in `guardedSend` | Wired `NonceCoordinator` (`InProcessNonceCoordinator`, `PendingNonceManager`, `NonceReservationError`) + process-wide in-flight lock without mutating `tx.nonce`; releases on block / explicit node `REJECTED`; locks `COMMITTED` / `UNKNOWN`. | `tests/v1111-hardening.test.ts` (7 tests) |
+| 2 | Conservative same-block attribution | Inspects containing block sibling txs (`sameSender`, `samePayer`, `SponsorRegistry`); refuses block-delta fallback without tx-specific evidence (`SPONSORED_UNRESOLVED`, `SAME_BLOCK_ACTIVITY_AMBIGUOUS`); tightened null/non-negative vault check. | `tests/v1111-hardening.test.ts` (6 tests) |
+| 3 | Hardened trace parsing | `parseSponsorTrace` supports both top-level `sponsorWillPay` and nested `callTracer` trees; canonical 32-byte bool only; ambiguous multi-frame -> `INCOMPLETE`; reverts -> declined with reason. | `tests/v1111-hardening.test.ts` (4 tests) |
+| 4 | Sender decline-gas reserve warning | Added advisory `sender_decline_gas` `WARN` check (`value + gasLimit × maxFeePerGas`); does not block otherwise valid sponsor-approved sends in `guardedSend`. | `tests/v1111-hardening.test.ts` (4 tests) |
+| 5 | `decodeSponsoredTx` signature bounds | Enforces secp256k1 bounds & EIP-2 low-s by default (`validateSignature: true`); explicit `{ validateSignature: false }` structural opt-out + `validateSponsoredTxSignature` helper. | `tests/tx0x53.test.ts` (24 tests) |
+| 6 | Docs & submission-field alignment | Updated version to `1.1.11`, test count to `174`, fixed stale `v1.1.10` RC text, added `SUBMISSION_FIELDS_v1.1.11.md`. | `tests/cli.test.ts`, `tests/historical-replay.test.ts` |
+| 7 | Legacy `broadcastState` clarity | Marked `broadcastState` `@deprecated`; documented `submission`/`inclusion`/`execution` as authoritative and pinned exact state mappings. | `tests/v1111-hardening.test.ts` (1 comprehensive matrix test) |

@@ -1,6 +1,6 @@
 # Pharos Sponsor Guard (`pharos-sponsor-guard`)
 
-> **Track 2 submission — Build Gasless on Pharos (Step 2) · Pharos Atlantic Testnet `v0.19.0` · chain id `688689` · release `v1.1.10`**
+> **Track 2 submission — Build Gasless on Pharos (Step 2) · Pharos Atlantic Testnet `v0.19.0` · chain id `688689` · release `v1.1.11`**
 
 A judge can re-verify every historical claim in this repository in under a minute, with no private key, no funded wallet and no RPC call:
 
@@ -52,7 +52,7 @@ Each level needs more than the one before. Levels 1–3 are keyless and spend no
 
 | Level | Needs | What you run | What it establishes |
 | :--- | :--- | :--- | :--- |
-| **1. Offline** | nothing | `npm ci` · `npm test` · `npm run judge-demo` · `npm run verify-historical -- --offline` | The recorded chain evidence matches the recorded expectations under this code; 151 tests pass with no network |
+| **1. Offline** | nothing | `npm ci` · `npm test` · `npm run judge-demo` · `npm run verify-historical -- --offline` | The recorded chain evidence matches the recorded expectations under this code; 174 tests pass with no network |
 | **2. Read-only chain** | an RPC URL | `npm run verify-historical` · `npm run verify -- --dry-run` · `npm run attribute 0x…` | The chain still serves the same answers today, and the preflight still predicts against live budgets |
 | **3. Independent re-derivation** | your own RPC or explorer | Check the six hashes yourself; recompute `evidence/checksums.sha256`; re-capture the fixture with `--write-fixture` and diff it | Our recording is faithful, not just self-consistent |
 | **4. New on-chain evidence** | funded A/B/C wallets, keys; **spends quota** | `npm run verify -- --confirm-live` | Optional. Not needed to evaluate this submission |
@@ -86,7 +86,7 @@ The terminal screenshots below are real output captured on 10 Dec 2026 (v1.1.0 e
 
 ## Historical evidence
 
-Six transactions were sent on 10 Dec 2026 by release **v1.1.0** (commit `8335bf3`). They were **not** regenerated for v1.1.10; v1.1.10 re-reads them and checks them against what v1.1.0 recorded. The original files are immutable and checksummed: [SUBMISSION_PROOF.md](SUBMISSION_PROOF.md), [reports/verification-report.json](reports/verification-report.json), [reports/verification-report.md](reports/verification-report.md).
+Six transactions were sent on 10 Dec 2026 by release **v1.1.0** (commit `8335bf3`). They were **not** regenerated for v1.1.11; v1.1.11 re-reads them and checks them against what v1.1.0 recorded. The original files are immutable and checksummed: [SUBMISSION_PROOF.md](SUBMISSION_PROOF.md), [reports/verification-report.json](reports/verification-report.json), [reports/verification-report.md](reports/verification-report.md).
 
 > `SUBMISSION_PROOF.md` was written by v1.1.0 and is left exactly as it was. Its "Independent Reproduction Commands" section predates this release and lists the live command alongside the dry run. The current way to reproduce the evidence is `npm run verify-historical`, keyless, offline or read-only. The live command is optional.
 
@@ -153,11 +153,11 @@ Pharos native sponsored transactions (`type 0x53`) have fee and quota behaviour 
 
 ## Quick start
 
-Requires Node `^22.12.0 || ^24.0.0 || >=26.0.0`. This release was executed on Node `v22.24.0`, `v24.24.0` and `v26.14.0` (Windows, npm `11.21.3`); on each, all 148 tests, `verify-historical --offline` and `judge-demo` passed. It was not executed on Linux or macOS, and not in remote CI.
+Requires Node `^22.12.0 || ^24.0.0 || >=26.0.0`. The `v1.1.11` hardening release candidate was executed on Node `v26.14.0` (npm `11.21.3`), where all 174 tests, `verify-historical --offline`, read-only `verify-historical`, and `judge-demo` passed (GitHub Actions CI covers Node 22, 24, and 26 on push/PR).
 
 ```bash
 npm ci
-npm test          # 148 tests; no network, no keys
+npm test          # 174 tests; no network, no keys
 npm run build     # compiles the SDK and CLI to dist/
 npm run demo      # offline demo with clearly labelled simulated data
 ```
@@ -275,7 +275,7 @@ const pools = await snapshotSponsorPools({
 
 **Verified for this release, on this machine**
 
-- 148 tests in 6 files pass; no test uses a network or a key. Twelve run the CLI and the example scripts end to end, against an in-process RPC that never accepts a transaction.
+- 174 tests in 7 files pass; no test uses a network or a key. Twelve run the CLI and the example scripts end to end, against an in-process RPC that never accepts a transaction.
 - `npm run verify-historical -- --offline` exits `0`; `npm run verify-historical` (read-only) exits `0`.
 - Library coverage (`src/**` without the CLI entry): statements 92.06%, branches 80.45%, functions 92.70%, lines 92.54%. The CLI entry runs only as a child process, which the in-process instrumenter cannot see, so it is excluded from these numbers and covered by the end-to-end tests instead. The floor in `vitest.config.ts` is 91 / 80 / 92 / 92.
 - The npm tarball (58 files) installs into a fresh project; its CLI and SDK import work there.
