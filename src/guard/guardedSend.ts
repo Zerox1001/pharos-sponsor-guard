@@ -133,7 +133,21 @@ const defaultClientCoordinators = new WeakMap<
 >();
 const inProcessInflightSlots = new Set<string>();
 
-function getDefaultClientNonceCoordinator(
+/**
+ * Returns the default in-process {@link InProcessNonceCoordinator} associated
+ * with `client` (creating one if none exists yet).
+ *
+ * Callers using `guardedSend` without an explicit `nonceCoordinator` can use
+ * this handle to inspect or recover an `UNKNOWN` slot after confirming on-chain
+ * that `result.txHash` was not included:
+ *
+ * ```ts
+ * const coord = getDefaultNonceCoordinator(client);
+ * // After verifying result.txHash is not on-chain:
+ * coord.release(sender, tx.nonce);
+ * ```
+ */
+export function getDefaultNonceCoordinator(
   client: PublicClient,
 ): InProcessNonceCoordinator {
   let coord = defaultClientCoordinators.get(client);
@@ -145,6 +159,18 @@ function getDefaultClientNonceCoordinator(
 }
 
 /**
+ * Convenience helper to release a nonce slot on `client`'s default in-process
+ * coordinator (for example after confirming an `UNKNOWN` send was not included).
+ */
+export function releaseDefaultNonceReservation(
+  client: PublicClient,
+  sender: Address,
+  nonce: bigint,
+): void {
+  getDefaultNonceCoordinator(client).release(sender, nonce);
+}
+
+/**
  * Runs the 6-stage preflight guard and broadcasts the signed 0x53 transaction ONLY when
  * preflight passes (and SponsorRegistry vault_eligibility is PASS). Never broadcasts on BLOCK.
  *
@@ -152,6 +178,8 @@ function getDefaultClientNonceCoordinator(
  * without ever mutating `tx.nonce`. Releases the slot on blocked preflight or explicit
  * node rejection (`submission === "REJECTED"`). Keeps the slot reserved on `ACCEPTED`
  * and `UNKNOWN` outcomes to prevent unsafe automatic rebroadcast on the same nonce.
+ * Use {@link getDefaultNonceCoordinator} or {@link releaseDefaultNonceReservation} to
+ * recover an `UNKNOWN` slot on the default coordinator after verifying non-inclusion.
  * Multi-process relayers must supply an external `nonceCoordinator`.
  */
 export async function guardedSend(
@@ -172,7 +200,7 @@ export async function guardedSend(
 
   const sender = privateKeyToAccount(senderPrivateKey).address;
   const coordinator =
-    nonceCoordinator ?? getDefaultClientNonceCoordinator(client);
+    nonceCoordinator ?? getDefaultNonceCoordinator(client);
   const reservation = coordinator.tryReserve(sender, tx.nonce);
   if (!reservation.reserved) {
     throw new NonceReservationError(

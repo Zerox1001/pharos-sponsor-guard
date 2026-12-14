@@ -62,6 +62,7 @@ export { PROJECT_ROOT };
 export const EVIDENCE_FILES = {
   manifest: "evidence/historical-manifest.json",
   chainEvidence: "evidence/chain-evidence.json",
+  blockActivity: "evidence/block-activity.json",
   checksums: "evidence/checksums.sha256",
 } as const;
 
@@ -189,6 +190,25 @@ export async function loadChainEvidenceFixture(
     throw new Error(
       "evidence/chain-evidence.json is missing or malformed — offline replay cannot run.",
     );
+  }
+  // Merge companion block-activity capture (kept separate so protected
+  // evidence/chain-evidence.json remains byte-for-byte unchanged).
+  try {
+    const companionPath = join(dirname(path), "block-activity.json");
+    const companion = JSON.parse(
+      await readFile(companionPath, "utf8"),
+    ) as { schema?: string; calls?: ChainEvidenceFixture["calls"] };
+    if (
+      companion?.schema === "pharos-sponsor-guard/block-activity/v1" &&
+      Array.isArray(companion.calls)
+    ) {
+      return {
+        ...fixture,
+        calls: [...fixture.calls, ...companion.calls],
+      };
+    }
+  } catch {
+    // Companion file is optional for synthetic temp fixtures
   }
   return fixture;
 }

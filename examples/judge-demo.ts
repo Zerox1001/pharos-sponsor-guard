@@ -156,7 +156,20 @@ function attributionMockClient(opts: {
         };
       }
       if (method === "eth_getBlockByNumber") {
-        return { baseFeePerGas: "0x3b9aca00" };
+        return {
+          number: "0x20ac6a0",
+          hash: ("0x" + "11".repeat(32)) as Hex,
+          baseFeePerGas: "0x3b9aca00",
+          transactions: [
+            {
+              hash: txHash,
+              type: "0x53",
+              from: SENDER,
+              to: ATLANTIC_CONTRACTS.referenceApp,
+              payer: ATLANTIC_CONTRACTS.challengeSponsor,
+            },
+          ],
+        };
       }
       throw new Error(`Unexpected RPC (mocked): ${method}`);
     },
@@ -287,7 +300,16 @@ export async function runJudgeDemo(): Promise<string[]> {
   const fixture = JSON.parse(
     readFileSync(new URL("../evidence/chain-evidence.json", import.meta.url), "utf8"),
   ) as { calls: never[] };
-  const historicalClient = createFixtureClient(fixture.calls);
+  let blockActivityCalls: never[] = [];
+  try {
+    const ba = JSON.parse(
+      readFileSync(new URL("../evidence/block-activity.json", import.meta.url), "utf8"),
+    ) as { calls?: never[] };
+    if (Array.isArray(ba.calls)) blockActivityCalls = ba.calls;
+  } catch {
+    // Optional companion fixture
+  }
+  const historicalClient = createFixtureClient([...fixture.calls, ...blockActivityCalls]);
   const historical = async (id: string) =>
     attributeTransactionFee(
       historicalClient,

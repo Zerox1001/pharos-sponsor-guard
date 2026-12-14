@@ -141,6 +141,7 @@ export type EvidenceReason =
   | "EVIDENCE_MISSING"
   | "EVIDENCE_CONTRADICTORY"
   | "SAME_BLOCK_ACTIVITY_AMBIGUOUS"
+  | "BLOCK_ACTIVITY_UNAVAILABLE"
   | "TRACE_UNAVAILABLE"
   | "TRACE_UNSUPPORTED"
   | "TRACE_INCOMPLETE"
@@ -658,6 +659,7 @@ function readTraceFrame(
 
 interface RawBlockTxLike {
   hash?: string;
+  txHash?: string;
   from?: string;
   to?: string | null;
   payer?: string | null;
@@ -680,9 +682,11 @@ function inspectSiblingTxs(
   const sponsorRegistryTxHashes: Hex[] = [];
 
   for (const item of txs) {
-    if (!item || typeof item !== "object" || typeof item.hash !== "string") continue;
-    if (item.hash.toLowerCase() === selfLower) continue;
-    const h = item.hash as Hex;
+    if (!item || typeof item !== "object") continue;
+    const rawHash = item.hash ?? item.txHash;
+    if (typeof rawHash !== "string") continue;
+    if (rawHash.toLowerCase() === selfLower) continue;
+    const h = rawHash as Hex;
     const fromL = item.from?.toLowerCase();
     const toL = item.to?.toLowerCase();
     const payerL = item.payer?.toLowerCase();
@@ -1110,7 +1114,9 @@ export function interpretAttributionEvidence(
   );
   const sameBlockAmbiguous =
     sameBlockSenderConflict || sameBlockPayerConflict || sameBlockRegistryConflict;
+  const sameBlockUnavailable = !sameBlock?.inspected;
   let blockedBySameBlockActivity = false;
+  let blockedByUnavailableBlockActivity = false;
 
   if (isSponsored) {
     if (statusOk) {
@@ -1123,11 +1129,17 @@ export function interpretAttributionEvidence(
       }
       if (sponsorApproved === null) {
         // Transaction-specific evidence (e.g. payer approval log) may still
-        // decide even when the block contains sibling transactions.
-        // Without transaction-specific evidence, conflicting same-block
-        // activity makes block-level N-1/N deltas inconclusive -> UNRESOLVED.
+        // decide even when the block contains sibling transactions or block
+        // transaction lists are unavailable.
+        // Without transaction-specific evidence, fail closed to UNRESOLVED
+        // both when conflicting same-block activity is observed AND when full
+        // block transaction inspection is unavailable.
         if (!hasApprovalLog && sameBlockAmbiguous) {
           blockedBySameBlockActivity = true;
+          sponsorApproved = null;
+          sponsorDecisionSource = "unresolved";
+        } else if (!hasApprovalLog && sameBlockUnavailable) {
+          blockedByUnavailableBlockActivity = true;
           sponsorApproved = null;
           sponsorDecisionSource = "unresolved";
         } else {
@@ -1232,6 +1244,7 @@ export function interpretAttributionEvidence(
     reasons.add(TRACE_REASON[evidence.trace.availability]);
   }
   if (blockedBySameBlockActivity) reasons.add("SAME_BLOCK_ACTIVITY_AMBIGUOUS");
+  if (blockedByUnavailableBlockActivity) reasons.add("BLOCK_ACTIVITY_UNAVAILABLE");
   if (contradictoryEvidence) reasons.add("EVIDENCE_CONTRADICTORY");
   else if (isSponsored && !statusOk && sponsorApproved === null) reasons.add("EVIDENCE_MISSING");
 
@@ -1372,10 +1385,14 @@ export function interpretAttributionEvidence(
     notes.push(
       `Same-block sibling activity detected in block ${blockNumber} (sameSender=${sameBlock.sameSenderTxHashes.length}, samePayer=${sameBlock.samePayerTxHashes.length}, sponsorRegistry=${sameBlock.sponsorRegistryTxHashes.length}) without transaction-specific evidence (no payer approval log and no usable execution trace); conservatively returning SPONSORED_UNRESOLVED instead of attributing from block-level aggregate deltas.`,
     );
+  } else if (blockedByUnavailableBlockActivity) {
+    notes.push(
+      `Containing block ${blockNumber} sibling transactions could not be inspected and no transaction-specific evidence (payer approval log or valid execution trace) is available; conservatively returning SPONSORED_UNRESOLVED instead of attributing from unverified block-level aggregate deltas.`,
+    );
   }
   if (isSponsored) {
     if (classification === "SPONSORED_UNRESOLVED") {
-      if (!blockedBySameBlockActivity) {
+      if (!blockedBySameBlockActivity && !blockedByUnavailableBlockActivity) {
         notes.push(
           `Type 0x53 tx reverted (status=0, fee=${formatEther(totalFeeWei)} PROS = ${gasUsed} gas @ ${formatGwei(effectiveGasPriceWei)} gwei), but fee bearer is UNRESOLVED: no payer approval log was emitted and historical N-1/N balances were unavailable (pass prePostSnapshot or use an archive RPC to distinguish sponsor-billed revert from execution-time decline).`,
         );

@@ -38,7 +38,7 @@ Use your own endpoint if you prefer: `npm run verify-historical -- --rpc https:/
 ## 3. Tests and the guided demo
 
 ```bash
-npm test            # 174 tests, no network, no keys
+npm test            # 179 tests, no network, no keys
 npm run judge-demo  # the nine-step walkthrough, offline
 ```
 

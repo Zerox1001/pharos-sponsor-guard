@@ -91,6 +91,7 @@ export async function startFakeRpc(
   const nonces = new Map<string, number>();
   const txs = new Map<string, unknown>();
   const receipts = new Map<string, unknown>();
+  const blockTxs = new Map<string, unknown[]>();
   let highest = 0n;
   for (const c of fixture.calls) {
     const p = c.params as Record<string, unknown> | null;
@@ -117,6 +118,10 @@ export async function startFakeRpc(
       txs.set(lower((p.params as string[])[0]), c.result);
     } else if (c.action === "request" && c.result && p?.method === "eth_getTransactionReceipt") {
       receipts.set(lower((p.params as string[])[0]), c.result);
+    } else if (c.action === "request" && c.result && p?.method === "eth_getBlockByNumber") {
+      const blockHex = lower((p.params as string[])[0]);
+      const tlist = (c.result as { transactions?: unknown[] }).transactions;
+      if (Array.isArray(tlist)) blockTxs.set(blockHex, tlist);
     }
   }
   const latest = options.latestBlock ?? highest + 20n;
@@ -142,7 +147,7 @@ export async function startFakeRpc(
   const budgetOf = (sender: string, tag?: unknown): bigint =>
     quota.get(`${sender}/${q(blockOf(tag))}`) ?? budgetNow.get(sender) ?? 0n;
 
-  const blockJson = (n: bigint) => {
+  const blockJson = (n: bigint, fullTxs = false) => {
     const known = blocks.get(q(n));
     return {
       parentHash: ZERO32,
@@ -161,7 +166,7 @@ export async function startFakeRpc(
       mixHash: ZERO32,
       nonce: "0x0000000000000000",
       baseFeePerGas: q(known?.baseFee ?? latestBlock.baseFee),
-      transactions: [],
+      transactions: fullTxs ? (blockTxs.get(q(n)) ?? []) : [],
       hash: known?.hash ?? (n === latest ? latestBlock.hash : ZERO32),
     };
   };
@@ -247,7 +252,7 @@ export async function startFakeRpc(
       case "eth_blockNumber":
         return q(latest);
       case "eth_getBlockByNumber":
-        return blockJson(blockOf(params[0]));
+        return blockJson(blockOf(params[0]), params[1] === true);
       case "eth_getBalance": {
         const key = `${lower(params[0] as string)}/${q(blockOf(params[1]))}`;
         const recorded = balances.get(key);

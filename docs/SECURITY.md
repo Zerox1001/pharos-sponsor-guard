@@ -103,10 +103,31 @@ only; the private-key assignment rules run regardless of it.
 
 | # | Hardening Item | Fix Summary | Regression Tests |
 |---|---|---|---|
-| 1 | Nonce coordination in `guardedSend` | Wired `NonceCoordinator` (`InProcessNonceCoordinator`, `PendingNonceManager`, `NonceReservationError`) + process-wide in-flight lock without mutating `tx.nonce`; releases on block / explicit node `REJECTED`; locks `COMMITTED` / `UNKNOWN`. | `tests/v1111-hardening.test.ts` (7 tests) |
-| 2 | Conservative same-block attribution | Inspects containing block sibling txs (`sameSender`, `samePayer`, `SponsorRegistry`); refuses block-delta fallback without tx-specific evidence (`SPONSORED_UNRESOLVED`, `SAME_BLOCK_ACTIVITY_AMBIGUOUS`); tightened null/non-negative vault check. | `tests/v1111-hardening.test.ts` (6 tests) |
+| 1 | Nonce coordination in `guardedSend` | Wired `NonceCoordinator` (`InProcessNonceCoordinator`, `PendingNonceManager`, `NonceReservationError`, `getDefaultNonceCoordinator`, `releaseDefaultNonceReservation`) + process-wide in-flight lock without mutating `tx.nonce`; `next()` skips reserved slots; `pruneCommittedBelow()` prunes only old `COMMITTED` slots (never `IN_FLIGHT`/`UNKNOWN`). | `tests/v1111-hardening.test.ts` (10 tests) |
+| 2 | Conservative same-block attribution | Inspects containing block sibling txs (`sameSender`, `samePayer`, `SponsorRegistry`); fails closed (`SPONSORED_UNRESOLVED`) without tx-specific evidence both on conflict (`SAME_BLOCK_ACTIVITY_AMBIGUOUS`) and when block inspection is unavailable (`BLOCK_ACTIVITY_UNAVAILABLE`); separate `evidence/block-activity.json` fixture; tightened null/non-negative vault check. | `tests/v1111-hardening.test.ts` (9 tests) |
 | 3 | Hardened trace parsing | `parseSponsorTrace` supports both top-level `sponsorWillPay` and nested `callTracer` trees; canonical 32-byte bool only; ambiguous multi-frame -> `INCOMPLETE`; reverts -> declined with reason. | `tests/v1111-hardening.test.ts` (4 tests) |
 | 4 | Sender decline-gas reserve warning | Added advisory `sender_decline_gas` `WARN` check (`value + gasLimit × maxFeePerGas`); does not block otherwise valid sponsor-approved sends in `guardedSend`. | `tests/v1111-hardening.test.ts` (4 tests) |
 | 5 | `decodeSponsoredTx` signature bounds | Enforces secp256k1 bounds & EIP-2 low-s by default (`validateSignature: true`); explicit `{ validateSignature: false }` structural opt-out + `validateSponsoredTxSignature` helper. | `tests/tx0x53.test.ts` (24 tests) |
-| 6 | Docs & submission-field alignment | Updated version to `1.1.11`, test count to `174`, fixed stale `v1.1.10` RC text, added `SUBMISSION_FIELDS_v1.1.11.md`. | `tests/cli.test.ts`, `tests/historical-replay.test.ts` |
+| 6 | Docs & submission-field alignment | Updated version to `1.1.11`, test count to `179`, fixed stale `v1.1.10` RC text, added `SUBMISSION_FIELDS_v1.1.11.md`. | `tests/cli.test.ts`, `tests/historical-replay.test.ts` |
 | 7 | Legacy `broadcastState` clarity | Marked `broadcastState` `@deprecated`; documented `submission`/`inclusion`/`execution` as authoritative and pinned exact state mappings. | `tests/v1111-hardening.test.ts` (1 comprehensive matrix test) |
+
+### Recovering an `UNKNOWN` `guardedSend` outcome
+
+When `guardedSend` returns `submission === "UNKNOWN"`, the `(sender, tx.nonce)` slot remains locked to prevent accidental rebroadcast. Check `res.txHash` on-chain first, and release the slot only after confirming non-inclusion:
+
+```ts
+import {
+  getRawTransactionByHash,
+  guardedSend,
+  releaseDefaultNonceReservation,
+} from "pharos-sponsor-guard";
+
+const res = await guardedSend({ client, tx, senderPrivateKey });
+if (res.submission === "UNKNOWN" && res.txHash) {
+  const onChain = await getRawTransactionByHash(client, res.txHash);
+  if (onChain === null) {
+    // Only after confirming the node/network does not hold res.txHash:
+    releaseDefaultNonceReservation(client, res.preflight.sender, tx.nonce);
+  }
+}
+```

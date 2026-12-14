@@ -14,7 +14,7 @@ historical mode broadcasts, activates accounts, or spends quota.
 
 ```bash
 npm ci
-npm test            # 174 tests: protocol vectors, malformed inputs, nonce
+npm test            # 179 tests: protocol vectors, malformed inputs, nonce
                     # manager, adapters, attribution evidence, guardedSend
                     # lifecycle, preflight failures, runner and report
                     # rendering, historical replay, CLI end to end
@@ -38,7 +38,7 @@ passed, `1` otherwise, including when the live gate is missing. See
 
 **Node versions.** `engines` is `^22.12.0 || ^24.0.0 || >=26.0.0`. This
 release was executed on `v22.24.0`, `v24.24.0` and `v26.14.0` (Windows, npm
-`11.21.3`): all 174 tests, `verify-historical --offline` and
+`11.21.3`): all 179 tests, `verify-historical --offline` and
 `judge-demo` passed. It was not executed on Linux or macOS.
 
 **Remote CI.** `.github/workflows/ci.yml` is configured to run, for Node 22,

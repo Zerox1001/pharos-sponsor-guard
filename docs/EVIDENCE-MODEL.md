@@ -109,4 +109,5 @@ An unreadable sender balance is reported as `unknown`, not `0`.
 | The RPC cannot be reached or is on another chain | nothing was verified; exit `3` |
 | A broadcast fails with no answer from the node | the case is `INCONCLUSIVE`, never `FAIL` |
 | A reverted 0x53 tx shares a block with same-sender, same-payer, or `SponsorRegistry` activity and lacks a log/trace | `SPONSORED_UNRESOLVED`, `feeBearer: "UNRESOLVED"`, reason `SAME_BLOCK_ACTIVITY_AMBIGUOUS` |
+| Full block transactions cannot be inspected and a reverted 0x53 tx lacks a log/trace | `SPONSORED_UNRESOLVED`, `feeBearer: "UNRESOLVED"`, reason `BLOCK_ACTIVITY_UNAVAILABLE` |
 | A `callTracer` trace contains multiple `willPay` frames for the payer | trace availability `INCOMPLETE` (ambiguous; not used to decide) |

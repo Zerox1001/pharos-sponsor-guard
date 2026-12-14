@@ -78,15 +78,17 @@ unchanged. A minimal adapter for a payer with another event scheme is in
 
 ## Known limitations & conservative rules (v1.1.11)
 
-- **Same-block sibling contamination:** When full block transactions are
-  available, `collectAttributionEvidence` checks whether any sibling transaction
-  in the containing block touches the same sender (`from`/`to`), the same payer
-  (`payer`/`to`/`from`), or `SponsorRegistry` (`to`/`from`). If
-  transaction-specific evidence (`QuotaReserved` log or a valid execution trace)
-  is absent and conflicting same-block activity is present, the engine
-  conservatively returns `SPONSORED_UNRESOLVED` (`feeBearer: "UNRESOLVED"`,
-  reason `SAME_BLOCK_ACTIVITY_AMBIGUOUS`) instead of settling from N−1/N
-  aggregate deltas.
+- **Same-block sibling contamination (fail closed):** `collectAttributionEvidence`
+  inspects sibling transactions in the containing block for same-sender
+  (`from`/`to`), same-payer (`payer`/`to`/`from`), and `SponsorRegistry`
+  (`to`/`from`) activity. When transaction-specific evidence (`QuotaReserved`
+  log or a valid execution trace) is absent, the engine conservatively returns
+  `SPONSORED_UNRESOLVED` (`feeBearer: "UNRESOLVED"`) both when conflicting
+  same-block activity is detected (`SAME_BLOCK_ACTIVITY_AMBIGUOUS`) and when
+  full block transaction inspection is unavailable (`BLOCK_ACTIVITY_UNAVAILABLE`).
+  Offline historical verification loads a separate `evidence/block-activity.json`
+  capture so the protected `v1.1.0` `evidence/chain-evidence.json` file remains
+  byte-for-byte unchanged.
 - **Trace shape support & limits:** `parseSponsorTrace` supports both custom
   top-level `sponsorWillPay` frames and standard nested Geth `callTracer` trees
   matching `(payer, willPay selector 0x1e0cf379)`. Only canonical 32-byte ABI

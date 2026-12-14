@@ -21,7 +21,7 @@ Same receipt status. Different fee payer. Different quota outcome. In Pharos nat
 
 Pharos Sponsor Guard (`v1.1.11`) packages these boundaries into a reusable TypeScript SDK and CLI: preflight simulation (`runPreflightGuard`, `guardedSend`) with in-process nonce coordination and advisory sender decline-gas reserve checks; strict EIP-2 low-s `0x53` decoding (`decodeSponsoredTx`); post-inclusion fee attribution with conservative same-block sibling conflict detection, `sponsorWillPay` + nested `callTracer` parsing, confidence tiers (`CONFIRMED`, `CORROBORATED`, `INFERRED`, `UNRESOLVED`), and exact-wei reconciliation (`sponsorPaid + senderPaid + unresolved = totalGas`); a `SponsorRegistry` water-level monitor (`snapshotSponsorPools`); and a keyless historical verifier.
 
-The six original Atlantic Testnet (`688689`) transactions—two quota boundaries plus an independent Account B control—were produced by `v1.1.0` against `ChallengeSponsor` and are re-verified by `v1.1.11` with 0 private keys, 0 transactions broadcast, and 0 PROS spent (174/174 deterministic tests passing).
+The six original Atlantic Testnet (`688689`) transactions—two quota boundaries plus an independent Account B control—were produced by `v1.1.0` against `ChallengeSponsor` and are re-verified by `v1.1.11` with 0 private keys, 0 transactions broadcast, and 0 PROS spent (179/179 deterministic tests passing).
 
 ## 6. Confirmed On-Chain Transaction Hashes (`v1.1.0`, Atlantic Testnet `688689`)
 - **A1 (Boundary 1 — Identity Isolation / Spoof, `SPONSOR_DECLINED_SENDER_PAID`):** [`0x71fc5de1ac610fc700ea4f085bab41076909dd8936770a7187c0a8d05ce47919`](https://atlantic.pharosscan.xyz/tx/0x71fc5de1ac610fc700ea4f085bab41076909dd8936770a7187c0a8d05ce47919)

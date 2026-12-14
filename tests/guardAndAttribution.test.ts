@@ -322,6 +322,21 @@ describe("Fee Attribution & Settlement Reconciler", () => {
             logs: params.logs ?? [],
           };
         }
+        if (method === "eth_getBlockByNumber") {
+          return {
+            number: "0x20ac500",
+            hash: "0x" + "11".repeat(32),
+            transactions: [
+              {
+                hash: TX_HASH,
+                type: params.txType,
+                from: SENDER,
+                to: TARGET,
+                payer: params.txType === "0x53" ? PAYER : undefined,
+              },
+            ],
+          };
+        }
         throw new Error(`Unexpected RPC: ${method}`);
       }),
       getBlock: vi.fn(async () => ({
@@ -1198,7 +1213,23 @@ describe("Bonus C Concurrency Race Invariant", () => {
             gasUsed: "0x85da",
             cumulativeGasUsed: "0x85da",
             effectiveGasPrice: "0x3b9aca00",
-            logs: [],
+            logs: isTx2
+              ? [
+                  {
+                    address: microSponsor,
+                    topics: encodeEventTopics({
+                      abi: CHALLENGE_SPONSOR_ABI,
+                      eventName: "QuotaReserved",
+                      args: { sender: SENDER, nonce: 5n },
+                    }) as Hex[],
+                    data: encodeAbiParameters(
+                      [{ type: "uint256" }, { type: "uint256" }],
+                      [330_000_000_000_000n, 19_670_000_000_000_000n],
+                    ),
+                    logIndex: "0x0" as Hex,
+                  },
+                ]
+              : [],
           };
         }
         throw new Error(`Unexpected RPC: ${method}`);

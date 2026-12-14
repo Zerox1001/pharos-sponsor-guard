@@ -1,0 +1,154 @@
+{
+  "schema": "pharos-sponsor-guard/block-activity/v1",
+  "capturedBy": "pharos-sponsor-guard v1.1.11 read-only block-activity capture (no keys, no broadcasts)",
+  "capturedAt": "2026-12-14T16:59:27.834Z",
+  "network": "Pharos Atlantic Testnet",
+  "chainId": 688689,
+  "rpcUrl": "https://atlantic.dplabs-internal.com/",
+  "note": "Supplementary sibling-transaction metadata for the six immutable v1.1.0 Atlantic blocks. Kept separate from evidence/chain-evidence.json so all five v1.1.0 evidence checksums remain byte-for-byte unchanged.",
+  "calls": [
+    {
+      "action": "request",
+      "params": {
+        "method": "eth_getBlockByNumber",
+        "params": [
+          "0x20b9a54",
+          true
+        ]
+      },
+      "result": {
+        "number": "0x20b9a54",
+        "blockHash": "0xeb25665093bf592f1bcbc0663b796777651baea5581ece5fc289a1f38095e06e",
+        "transactions": [
+          {
+            "txHash": "0x3c6380192b9ab9aaee6908badb5d6002da54509269cf2b2709f6c49d74f91561",
+            "type": "0x2",
+            "from": "0xb8778c67a2e42594a213e9d65486513605556c3d",
+            "to": "0xf520e26c359a6adc230a43fd3b80e85fb02295a5"
+          },
+          {
+            "txHash": "0x71fc5de1ac610fc700ea4f085bab41076909dd8936770a7187c0a8d05ce47919",
+            "type": "0x53",
+            "from": "0xefe928df91bd730b25c065bcf1cc533e25ce11b2",
+            "to": "0x8c8bd92385a2945b1c9dc3e6e33b4b24e09c0983",
+            "payer": "0xfa219f1493d5ee63cebc266327e40f0a299d431b"
+          }
+        ]
+      }
+    },
+    {
+      "action": "request",
+      "params": {
+        "method": "eth_getBlockByNumber",
+        "params": [
+          "0x20b9a66",
+          true
+        ]
+      },
+      "result": {
+        "number": "0x20b9a66",
+        "blockHash": "0x9bb69cf51955d57ce46be6be362105ab234f32d8cf8d9c17e621a3ce18f0a23c",
+        "transactions": [
+          {
+            "txHash": "0x78fc0fd467412d09ca2794474826fc5d382a330bca68ea3ad84a776439d8374c",
+            "type": "0x53",
+            "from": "0x6b176265ad5e7c71e1f5ca777aecdf1402d8a8bf",
+            "to": "0x8c8bd92385a2945b1c9dc3e6e33b4b24e09c0983",
+            "payer": "0xfa219f1493d5ee63cebc266327e40f0a299d431b"
+          }
+        ]
+      }
+    },
+    {
+      "action": "request",
+      "params": {
+        "method": "eth_getBlockByNumber",
+        "params": [
+          "0x20b9a78",
+          true
+        ]
+      },
+      "result": {
+        "number": "0x20b9a78",
+        "blockHash": "0xf3619cd5d26f5153de5077904ee303479de17d8654ad2c5c38021d1aaf80b97f",
+        "transactions": [
+          {
+            "txHash": "0x4300d6c9968138a6b447e023289ba727131fcc9f62b24cc17b0096bcd4419755",
+            "type": "0x53",
+            "from": "0x6b176265ad5e7c71e1f5ca777aecdf1402d8a8bf",
+            "to": "0x8c8bd92385a2945b1c9dc3e6e33b4b24e09c0983",
+            "payer": "0xfa219f1493d5ee63cebc266327e40f0a299d431b"
+          }
+        ]
+      }
+    },
+    {
+      "action": "request",
+      "params": {
+        "method": "eth_getBlockByNumber",
+        "params": [
+          "0x20b9a83",
+          true
+        ]
+      },
+      "result": {
+        "number": "0x20b9a83",
+        "blockHash": "0x9ec5e391435c15cc0c70735eae91115aae3ac642402748eaaaec12c2c44ed46f",
+        "transactions": [
+          {
+            "txHash": "0xbd4cdb734eb1fbadbdd3bd8d733e462224ca86ffb60b70482f3915103a18f1fc",
+            "type": "0x53",
+            "from": "0x6b176265ad5e7c71e1f5ca777aecdf1402d8a8bf",
+            "to": "0x8c8bd92385a2945b1c9dc3e6e33b4b24e09c0983",
+            "payer": "0xfa219f1493d5ee63cebc266327e40f0a299d431b"
+          }
+        ]
+      }
+    },
+    {
+      "action": "request",
+      "params": {
+        "method": "eth_getBlockByNumber",
+        "params": [
+          "0x20b9a91",
+          true
+        ]
+      },
+      "result": {
+        "number": "0x20b9a91",
+        "blockHash": "0xf09376fb227f50edb0549fde52f34c59330ef75c6452a294b543abefeacf8192",
+        "transactions": [
+          {
+            "txHash": "0xf7f94276331cd6d358a2a5c2a221017ff8efb151c1f5b46248f17f982aa9fd04",
+            "type": "0x2",
+            "from": "0x6b176265ad5e7c71e1f5ca777aecdf1402d8a8bf",
+            "to": "0xfa219f1493d5ee63cebc266327e40f0a299d431b"
+          }
+        ]
+      }
+    },
+    {
+      "action": "request",
+      "params": {
+        "method": "eth_getBlockByNumber",
+        "params": [
+          "0x20b9a9b",
+          true
+        ]
+      },
+      "result": {
+        "number": "0x20b9a9b",
+        "blockHash": "0x26000b6716781a889e317277e4bd21fb7996d117dcfffc1ed61391a2fe96cd26",
+        "transactions": [
+          {
+            "txHash": "0x47e53cba8cc22b1080db5e799b954118589a2fccf4a65af806084b6739b44987",
+            "type": "0x53",
+            "from": "0x795f5bb699f7248d5adb818b152543be7ecceb2b",
+            "to": "0x8c8bd92385a2945b1c9dc3e6e33b4b24e09c0983",
+            "payer": "0xfa219f1493d5ee63cebc266327e40f0a299d431b"
+          }
+        ]
+      }
+    }
+  ]
+}

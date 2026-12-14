@@ -15,7 +15,11 @@ import {
   parseSponsorTrace,
   type TraceResponse,
 } from "../src/diagnostics/feeAttribution.js";
-import { guardedSend } from "../src/guard/guardedSend.js";
+import {
+  getDefaultNonceCoordinator,
+  guardedSend,
+  releaseDefaultNonceReservation,
+} from "../src/guard/guardedSend.js";
 import { runPreflightGuard } from "../src/guard/preflight.js";
 import { CHALLENGE_SPONSOR_ABI } from "../src/protocol/abis.js";
 import {
@@ -353,6 +357,95 @@ describe("Fix 1 — Nonce coordination in guardedSend", () => {
     expect(r2.submission).toBe("ACCEPTED");
     expect(tx2.nonce).toBe(6n);
   });
+
+  it("allows callers using the default coordinator to inspect and recover an UNKNOWN slot after verifying non-inclusion", async () => {
+    let failSend = true;
+    const client = makePreflightClient({
+      sendHandler: async (method) => {
+        if (method === "eth_sendRawTransaction") {
+          if (failSend) throw new Error("socket hang up");
+          return TX_HASH;
+        }
+        return "0x61a8";
+      },
+    });
+
+    const first = await guardedSend({
+      client,
+      tx: makeTx({ nonce: 5n }),
+      senderPrivateKey: SENDER_KEY,
+      waitForReceipt: false,
+    });
+    expect(first.submission).toBe("UNKNOWN");
+    expect(getDefaultNonceCoordinator(client).inspect(SENDER, 5n)?.state).toBe("UNKNOWN");
+
+    // Rebroadcast is blocked while slot remains UNKNOWN on the default coordinator
+    await expect(
+      guardedSend({
+        client,
+        tx: makeTx({ nonce: 5n }),
+        senderPrivateKey: SENDER_KEY,
+        waitForReceipt: false,
+      }),
+    ).rejects.toBeInstanceOf(NonceReservationError);
+
+    // After verifying first.txHash is not on-chain, release via default coordinator helper
+    releaseDefaultNonceReservation(client, SENDER, 5n);
+    expect(getDefaultNonceCoordinator(client).inspect(SENDER, 5n)).toBeUndefined();
+
+    failSend = false;
+    const retried = await guardedSend({
+      client,
+      tx: makeTx({ nonce: 5n }),
+      senderPrivateKey: SENDER_KEY,
+      waitForReceipt: false,
+    });
+    expect(retried.submission).toBe("ACCEPTED");
+  });
+
+  it("PendingNonceManager.next() never returns a nonce reserved or committed via tryReserve()", async () => {
+    const client = makePreflightClient({ senderNonce: 5 });
+    const manager = new PendingNonceManager(client);
+
+    // Reserve nonce 5 IN_FLIGHT and mark nonce 6 COMMITTED and nonce 7 UNKNOWN
+    expect(manager.tryReserve(SENDER, 5n).reserved).toBe(true);
+    expect(manager.tryReserve(SENDER, 6n).reserved).toBe(true);
+    manager.mark(SENDER, 6n, "COMMITTED", TX_HASH);
+    expect(manager.tryReserve(SENDER, 7n).reserved).toBe(true);
+    manager.mark(SENDER, 7n, "UNKNOWN", SIBLING_HASH);
+
+    // next() must skip 5 (IN_FLIGHT), 6 (COMMITTED), and 7 (UNKNOWN) -> 8
+    const allocated = await manager.next(SENDER);
+    expect(allocated).toBe(8);
+  });
+
+  it("pruneCommittedBelow prunes only COMMITTED slots strictly below confirmedNonce and never prunes IN_FLIGHT or UNKNOWN", async () => {
+    const client = makePreflightClient({ senderNonce: 6 });
+    const manager = new PendingNonceManager(client);
+
+    manager.tryReserve(SENDER, 3n);
+    manager.mark(SENDER, 3n, "COMMITTED", TX_HASH);
+    manager.tryReserve(SENDER, 4n); // IN_FLIGHT
+    manager.tryReserve(SENDER, 5n);
+    manager.mark(SENDER, 5n, "UNKNOWN", SIBLING_HASH);
+    manager.tryReserve(SENDER, 6n);
+    manager.mark(SENDER, 6n, "COMMITTED", TX_HASH);
+
+    const pruned = manager.pruneCommittedBelow(SENDER, 6n);
+    expect(pruned).toBe(1);
+    expect(manager.inspect(SENDER, 3n)).toBeUndefined();
+    expect(manager.inspect(SENDER, 4n)?.state).toBe("IN_FLIGHT");
+    expect(manager.inspect(SENDER, 5n)?.state).toBe("UNKNOWN");
+    expect(manager.inspect(SENDER, 6n)?.state).toBe("COMMITTED");
+
+    // Calling next() with latestNonce=7 auto-prunes COMMITTED 6n while keeping IN_FLIGHT 4n and UNKNOWN 5n
+    (client.getTransactionCount as ReturnType<typeof vi.fn>).mockResolvedValue(7);
+    const nextNonce = await manager.next(SENDER);
+    expect(nextNonce).toBe(7);
+    expect(manager.inspect(SENDER, 6n)).toBeUndefined();
+    expect(manager.inspect(SENDER, 4n)?.state).toBe("IN_FLIGHT");
+    expect(manager.inspect(SENDER, 5n)?.state).toBe("UNKNOWN");
+  });
 });
 
 describe("Fix 2 — Conservative same-block fee attribution", () => {
@@ -561,6 +654,64 @@ describe("Fix 2 — Conservative same-block fee attribution", () => {
     });
     expect(res.classification).toBe("SPONSORED_UNRESOLVED");
     expect(res.feeBearer).toBe("UNRESOLVED");
+  });
+
+  it("fails closed to SPONSORED_UNRESOLVED when full block transactions are unavailable and no tx-specific evidence exists", async () => {
+    const baseClient = makeSameBlockClient({
+      siblingTxs: [],
+      senderDelta: -FEE,
+      vaultDelta: 0n,
+      quotaDelta: 0n,
+    });
+    const noBlockTxsClient = {
+      ...baseClient,
+      request: vi.fn(async (args: { method: string }) => {
+        if (args.method === "eth_getBlockByNumber") {
+          throw new Error("block transactions pruned");
+        }
+        return (baseClient.request as ReturnType<typeof vi.fn>)(args);
+      }),
+    } as unknown as PublicClient;
+
+    const res = await attributeTransactionFee(noBlockTxsClient, TX_HASH, REGISTRY, undefined, {
+      adapter: new ChallengeSponsorAdapter(),
+    });
+    expect(res.classification).toBe("SPONSORED_UNRESOLVED");
+    expect(res.feeBearer).toBe("UNRESOLVED");
+    expect(res.evidenceConfidence).toBe("UNRESOLVED");
+    expect(res.reasons).toContain("BLOCK_ACTIVITY_UNAVAILABLE");
+  });
+
+  it("still classifies with transaction-specific QuotaReserved log even when full block transactions are unavailable", async () => {
+    const topics = encodeEventTopics({
+      abi: CHALLENGE_SPONSOR_ABI,
+      eventName: "QuotaReserved",
+      args: { sender: SENDER, nonce: 5n },
+    }) as Hex[];
+    const data = encodeAbiParameters(
+      [{ type: "uint256" }, { type: "uint256" }],
+      [330_000_000_000_000n, 19_670_000_000_000_000n],
+    );
+    const baseClient = makeSameBlockClient({
+      siblingTxs: [],
+      logs: [{ address: PAYER, topics, data, logIndex: "0x0" }],
+    });
+    const noBlockTxsClient = {
+      ...baseClient,
+      request: vi.fn(async (args: { method: string }) => {
+        if (args.method === "eth_getBlockByNumber") {
+          throw new Error("block transactions pruned");
+        }
+        return (baseClient.request as ReturnType<typeof vi.fn>)(args);
+      }),
+    } as unknown as PublicClient;
+
+    const res = await attributeTransactionFee(noBlockTxsClient, TX_HASH, REGISTRY, undefined, {
+      adapter: new ChallengeSponsorAdapter(),
+    });
+    expect(res.classification).toBe("SPONSORED_APP_REVERT");
+    expect(res.feeBearer).toBe("SPONSOR_VAULT");
+    expect(res.evidenceConfidence).toBe("CONFIRMED");
   });
 });
 

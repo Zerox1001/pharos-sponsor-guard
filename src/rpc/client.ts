@@ -324,6 +324,30 @@ export class InProcessNonceCoordinator implements NonceCoordinator {
     return this.slots.get(this.key(sender, nonce));
   }
 
+  /**
+   * Prunes safely terminal `COMMITTED` slot records for `sender` whose nonce is
+   * strictly below `confirmedNonce` (e.g. `latest` mined nonce on-chain).
+   *
+   * NEVER prunes `IN_FLIGHT` or `UNKNOWN` slots — those require explicit
+   * completion or on-chain verification before release.
+   *
+   * Returns the number of pruned `COMMITTED` entries.
+   */
+  pruneCommittedBelow(sender: Address, confirmedNonce: bigint): number {
+    const prefix = `${sender.toLowerCase()}:`;
+    let pruned = 0;
+    for (const [k, record] of this.slots.entries()) {
+      if (!k.startsWith(prefix)) continue;
+      if (record.state !== "COMMITTED") continue;
+      const slotNonce = BigInt(k.slice(prefix.length));
+      if (slotNonce < confirmedNonce) {
+        this.slots.delete(k);
+        pruned += 1;
+      }
+    }
+    return pruned;
+  }
+
   /** Clears all tracked slots for `sender` (or all senders if omitted). */
   clear(sender?: Address): void {
     if (!sender) {
@@ -354,15 +378,27 @@ export class PendingNonceManager implements NonceCoordinator {
 
   constructor(private readonly client: PublicClient) {}
 
-  /** Returns the next nonce for `address` and reserves it in-process. */
+  /**
+   * Returns the next usable nonce for `address` and reserves it in-process.
+   *
+   * Automatically prunes old `COMMITTED` slot records strictly below
+   * `resolved.latestNonce` (never pruning `IN_FLIGHT` or `UNKNOWN` slots) and
+   * skips any nonce currently occupied in the underlying reservation table
+   * (`IN_FLIGHT`, `COMMITTED`, or `UNKNOWN`) so mixing `next()` with explicit
+   * `tryReserve()` / `guardedSend()` calls never collides on the same nonce.
+   */
   async next(address: Address): Promise<number> {
     const resolved = await resolvePendingNonce(this.client, address);
+    this.coordinator.pruneCommittedBelow(address, BigInt(resolved.latestNonce));
     const key = address.toLowerCase();
     const previous = this.reserved.get(key);
-    const nonce =
+    let nonce =
       previous === undefined
         ? resolved.nonce
         : Math.max(resolved.nonce, previous + 1);
+    while (this.coordinator.inspect(address, BigInt(nonce)) !== undefined) {
+      nonce += 1;
+    }
     this.reserved.set(key, nonce);
     return nonce;
   }
@@ -399,6 +435,14 @@ export class PendingNonceManager implements NonceCoordinator {
 
   inspect(sender: Address, nonce: bigint): NonceSlotRecord | undefined {
     return this.coordinator.inspect(sender, nonce);
+  }
+
+  /**
+   * Prunes `COMMITTED` slot records strictly below `confirmedNonce` for `sender`.
+   * Never prunes `IN_FLIGHT` or `UNKNOWN` slots.
+   */
+  pruneCommittedBelow(sender: Address, confirmedNonce: bigint): number {
+    return this.coordinator.pruneCommittedBelow(sender, confirmedNonce);
   }
 
   /** Drops in-process reservations for `address` (e.g. after a fatal send error). */

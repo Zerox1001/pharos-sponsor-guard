@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PHAROS_ATLANTIC as _NETWORK, REFERENCE_APP_CALLDATA } from "../src/protocol/constants.js";
-import type { ChainEvidenceFixture } from "../src/verify/evidence.js";
+import { loadChainEvidenceFixture } from "../src/verify/historical.js";
 import { startFakeRpc, type FakeRpc } from "./helpers/fakeRpc.js";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -55,9 +55,9 @@ let tmp: string;
 let proofBefore: string;
 
 beforeAll(async () => {
-  const fixture = JSON.parse(
-    await readFile(join(ROOT, "evidence/chain-evidence.json"), "utf8"),
-  ) as ChainEvidenceFixture;
+  const fixture = await loadChainEvidenceFixture(
+    join(ROOT, "evidence/chain-evidence.json"),
+  );
   rpc = await startFakeRpc(fixture);
   tmp = await mkdtemp(join(tmpdir(), "pharos-cli-"));
   proofBefore = await readFile(join(ROOT, "SUBMISSION_PROOF.md"), "utf8");

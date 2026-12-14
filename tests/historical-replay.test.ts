@@ -36,6 +36,7 @@ const COPIED = [
   "reports/verification-report.json",
   "reports/verification-report.md",
   "SUBMISSION_PROOF.md",
+  "evidence/block-activity.json",
   "package.json",
 ];
 const PRODUCER_COMMIT = "8335bf3fcc800bee802396c7a9c4c5b7b8acef6f";
