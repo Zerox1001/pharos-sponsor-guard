@@ -100,7 +100,8 @@ export type EvidenceSource =
   | "debug_trace"
   | "policy_quota"
   | "sender_balance"
-  | "sponsor_vault";
+  | "sponsor_vault"
+  | "block_activity";
 
 /**
  * Where an observation comes from: this transaction alone, block N−1/N
@@ -139,6 +140,7 @@ export type EvidenceReason =
   | "QUOTA_UNCHANGED"
   | "EVIDENCE_MISSING"
   | "EVIDENCE_CONTRADICTORY"
+  | "SAME_BLOCK_ACTIVITY_AMBIGUOUS"
   | "TRACE_UNAVAILABLE"
   | "TRACE_UNSUPPORTED"
   | "TRACE_INCOMPLETE"
@@ -347,7 +349,7 @@ export class ChallengeSponsorAdapter implements SponsorAdapter {
     ) {
       return { approved: false, source: "vault_balance_unchanged", contradictory: false };
     }
-    if (senderPaidZero && payerVaultDeltaWei !== 0n) {
+    if (senderPaidZero && payerVaultDeltaWei !== null && payerVaultDeltaWei < 0n) {
       return { approved: true, source: "sender_balance_delta", contradictory: false };
     }
     return {
@@ -419,6 +421,21 @@ export interface PairedObservation {
   error?: string;
 }
 
+export interface SameBlockActivity {
+  /** True when the containing block's full transaction list was inspected. */
+  inspected: boolean;
+  /** Number of transactions in the containing block, when inspected. */
+  totalTxCount: number | null;
+  /** Other tx hashes in the same block touching `sender` (`from` or `to`). */
+  sameSenderTxHashes: Hex[];
+  /** Other tx hashes in the same block touching `payer` (`payer`, `to`, or `from`). */
+  samePayerTxHashes: Hex[];
+  /** Other tx hashes in the same block touching `SponsorRegistry` (`to` or `from`). */
+  sponsorRegistryTxHashes: Hex[];
+  /** Reason/limitation note when block transactions could not be inspected. */
+  detail?: string;
+}
+
 export interface AttributionEvidence {
   txHash: Hex;
   /** Raw transaction, or null when the queried node does not know it. */
@@ -429,13 +446,17 @@ export interface AttributionEvidence {
   approvalLog: DecodedSponsorEvents;
   trace: {
     availability: TraceAvailability;
-    /** Decision read from an interpretable sponsorWillPay frame; null otherwise. */
+    /** Decision read from an interpretable sponsorWillPay/willPay frame; null otherwise. */
     sponsorApproved: boolean | null;
+    /** Which trace format was matched when available/interpreted. */
+    traceShape?: "sponsorWillPay" | "callTracer";
     detail?: string;
   };
   senderBalance: PairedObservation | null;
   payerVault: PairedObservation | null;
   policyQuota: PairedObservation | null;
+  /** Optional same-block sibling transaction inspection used to guard aggregate deltas. */
+  sameBlockActivity?: SameBlockActivity;
 }
 
 export interface CollectEvidenceOptions extends AttributeOptions {
@@ -487,51 +508,202 @@ function describeRpcError(err: unknown): string {
     .join(" · ");
 }
 
-interface TraceResponse {
-  sponsorWillPay?: {
-    to?: string;
-    input?: string;
-    output?: string;
-    error?: string;
-  };
+export interface CallTraceFrame {
+  type?: string;
+  from?: string;
+  to?: string;
+  input?: string;
+  output?: string;
+  error?: string;
+  revertReason?: string;
+  calls?: CallTraceFrame[];
+}
+
+export interface TraceResponse extends CallTraceFrame {
+  sponsorWillPay?: CallTraceFrame;
 }
 
 const CANONICAL_TRUE = /^0x0{63}1$/i;
 const CANONICAL_FALSE = /^0x0{64}$/i;
+const MAX_TRACE_DEPTH = 64;
+
+function isMatchingWillPayFrame(
+  frame: CallTraceFrame | undefined,
+  payerLower: string,
+): frame is CallTraceFrame {
+  return Boolean(
+    frame &&
+      typeof frame === "object" &&
+      frame.to?.toLowerCase() === payerLower &&
+      frame.input?.toLowerCase().startsWith(INTERFACE_IDS.ISPONSOR),
+  );
+}
+
+function interpretWillPayFrame(
+  frame: CallTraceFrame,
+  traceShape: "sponsorWillPay" | "callTracer",
+): AttributionEvidence["trace"] {
+  if (frame.error || frame.revertReason) {
+    const reason = [frame.error, frame.revertReason].filter(Boolean).join(": ");
+    return {
+      availability: "AVAILABLE",
+      sponsorApproved: false,
+      traceShape,
+      detail: `${traceShape} willPay frame reverted: ${reason}`,
+    };
+  }
+  if (CANONICAL_TRUE.test(frame.output ?? "")) {
+    return { availability: "AVAILABLE", sponsorApproved: true, traceShape };
+  }
+  if (CANONICAL_FALSE.test(frame.output ?? "")) {
+    return { availability: "AVAILABLE", sponsorApproved: false, traceShape };
+  }
+  return {
+    availability: "UNINTERPRETABLE",
+    sponsorApproved: null,
+    traceShape,
+    detail: `${traceShape} willPay frame output is not a canonical 32-byte bool`,
+  };
+}
+
+function collectMatchingCallTracerFrames(
+  node: CallTraceFrame | undefined,
+  payerLower: string,
+  matches: CallTraceFrame[],
+  depth = 0,
+): void {
+  if (!node || typeof node !== "object" || depth > MAX_TRACE_DEPTH) return;
+  if (isMatchingWillPayFrame(node, payerLower)) {
+    matches.push(node);
+  }
+  if (Array.isArray(node.calls)) {
+    for (const child of node.calls) {
+      collectMatchingCallTracerFrames(child, payerLower, matches, depth + 1);
+    }
+  }
+}
+
+/**
+ * Parses `debug_traceTransaction` output for a sponsor `willPay(PaymentContext)`
+ * authorization decision.
+ *
+ * Supports:
+ * 1. Custom top-level `sponsorWillPay` frame shape.
+ * 2. Standard Geth `callTracer` nested `calls[]` tree.
+ *
+ * Conservative rules:
+ * - Multiple matching `willPay` frames in a `callTracer` tree are treated as
+ *   `INCOMPLETE` (ambiguous) rather than picking one arbitrarily.
+ * - Only canonical 32-byte ABI boolean outputs (`0x00..01` / `0x00..00`) are
+ *   accepted; short or dirty outputs return `UNINTERPRETABLE`.
+ * - Frame errors/reverts map to declined (`sponsorApproved: false`) with reason.
+ *
+ * Note: The public Pharos Atlantic RPC returns HTTP 403 for `debug_traceTransaction`;
+ * trace parsing is validated against synthetic fixtures, not a live tracing node.
+ */
+export function parseSponsorTrace(
+  raw: TraceResponse | null,
+  payer: Address,
+): AttributionEvidence["trace"] {
+  if (!raw || typeof raw !== "object") {
+    return {
+      availability: "INCOMPLETE",
+      sponsorApproved: null,
+      detail: "trace returned empty/null payload",
+    };
+  }
+  const payerLower = payer.toLowerCase();
+
+  // 1. Custom top-level `sponsorWillPay` frame
+  if (raw.sponsorWillPay !== undefined) {
+    if (!isMatchingWillPayFrame(raw.sponsorWillPay, payerLower)) {
+      return {
+        availability: "INCOMPLETE",
+        sponsorApproved: null,
+        traceShape: "sponsorWillPay",
+        detail: "trace returned without a matching sponsorWillPay frame for the payer",
+      };
+    }
+    return interpretWillPayFrame(raw.sponsorWillPay, "sponsorWillPay");
+  }
+
+  // 2. Standard Geth `callTracer` nested call tree
+  const matches: CallTraceFrame[] = [];
+  collectMatchingCallTracerFrames(raw, payerLower, matches);
+  if (matches.length === 0) {
+    return {
+      availability: "INCOMPLETE",
+      sponsorApproved: null,
+      traceShape: "callTracer",
+      detail: "trace returned without a sponsorWillPay or nested willPay(PaymentContext) frame for the payer",
+    };
+  }
+  if (matches.length > 1) {
+    return {
+      availability: "INCOMPLETE",
+      sponsorApproved: null,
+      traceShape: "callTracer",
+      detail: `trace contained ${matches.length} matching willPay frames for the payer (ambiguous); refusing to guess which frame is the protocol authorization call`,
+    };
+  }
+  return interpretWillPayFrame(matches[0]!, "callTracer");
+}
 
 function readTraceFrame(
   raw: TraceResponse | null,
   payer: Address,
 ): AttributionEvidence["trace"] {
-  const frame = raw?.sponsorWillPay;
-  if (
-    !frame ||
-    frame.to?.toLowerCase() !== payer.toLowerCase() ||
-    !frame.input?.toLowerCase().startsWith(INTERFACE_IDS.ISPONSOR)
-  ) {
-    return {
-      availability: "INCOMPLETE",
-      sponsorApproved: null,
-      detail: "trace returned without a sponsorWillPay frame for the payer",
-    };
+  return parseSponsorTrace(raw, payer);
+}
+
+interface RawBlockTxLike {
+  hash?: string;
+  from?: string;
+  to?: string | null;
+  payer?: string | null;
+}
+
+function inspectSiblingTxs(
+  txs: readonly RawBlockTxLike[],
+  txHash: Hex,
+  sender: Address,
+  payer: Address,
+  sponsorRegistry: Address,
+): SameBlockActivity {
+  const selfLower = txHash.toLowerCase();
+  const senderLower = sender.toLowerCase();
+  const payerLower = payer.toLowerCase();
+  const registryLower = sponsorRegistry.toLowerCase();
+
+  const sameSenderTxHashes: Hex[] = [];
+  const samePayerTxHashes: Hex[] = [];
+  const sponsorRegistryTxHashes: Hex[] = [];
+
+  for (const item of txs) {
+    if (!item || typeof item !== "object" || typeof item.hash !== "string") continue;
+    if (item.hash.toLowerCase() === selfLower) continue;
+    const h = item.hash as Hex;
+    const fromL = item.from?.toLowerCase();
+    const toL = item.to?.toLowerCase();
+    const payerL = item.payer?.toLowerCase();
+
+    if (fromL === senderLower || toL === senderLower) {
+      sameSenderTxHashes.push(h);
+    }
+    if (payerL === payerLower || toL === payerLower || fromL === payerLower) {
+      samePayerTxHashes.push(h);
+    }
+    if (toL === registryLower || fromL === registryLower) {
+      sponsorRegistryTxHashes.push(h);
+    }
   }
-  if (frame.error) {
-    return {
-      availability: "AVAILABLE",
-      sponsorApproved: false,
-      detail: `sponsorWillPay frame reverted: ${frame.error}`,
-    };
-  }
-  if (CANONICAL_TRUE.test(frame.output ?? "")) {
-    return { availability: "AVAILABLE", sponsorApproved: true };
-  }
-  if (CANONICAL_FALSE.test(frame.output ?? "")) {
-    return { availability: "AVAILABLE", sponsorApproved: false };
-  }
+
   return {
-    availability: "UNINTERPRETABLE",
-    sponsorApproved: null,
-    detail: "sponsorWillPay frame output is not a canonical bool",
+    inspected: true,
+    totalTxCount: txs.length,
+    sameSenderTxHashes,
+    samePayerTxHashes,
+    sponsorRegistryTxHashes,
   };
 }
 
@@ -691,6 +863,65 @@ export async function collectAttributionEvidence(
     }
   }
 
+  let sameBlockActivity: SameBlockActivity | undefined;
+  if (isSponsored && payer && hexToBigInt(receipt.status) !== 1n) {
+    const inlineTxs = (block as { transactions?: unknown[] }).transactions;
+    if (
+      Array.isArray(inlineTxs) &&
+      inlineTxs.length > 0 &&
+      typeof inlineTxs[0] === "object" &&
+      inlineTxs[0] !== null
+    ) {
+      sameBlockActivity = inspectSiblingTxs(
+        inlineTxs as RawBlockTxLike[],
+        txHash,
+        sender,
+        payer,
+        sponsorRegistry,
+      );
+    } else {
+      try {
+        const rawBlock = (await client.request({
+          method: "eth_getBlockByNumber",
+          params: [receipt.blockNumber, true],
+        } as never)) as { transactions?: unknown[] } | null;
+        if (
+          rawBlock &&
+          Array.isArray(rawBlock.transactions) &&
+          rawBlock.transactions.length > 0 &&
+          typeof rawBlock.transactions[0] === "object" &&
+          rawBlock.transactions[0] !== null
+        ) {
+          sameBlockActivity = inspectSiblingTxs(
+            rawBlock.transactions as RawBlockTxLike[],
+            txHash,
+            sender,
+            payer,
+            sponsorRegistry,
+          );
+        } else {
+          sameBlockActivity = {
+            inspected: false,
+            totalTxCount: null,
+            sameSenderTxHashes: [],
+            samePayerTxHashes: [],
+            sponsorRegistryTxHashes: [],
+            detail: "eth_getBlockByNumber did not return full transaction objects",
+          };
+        }
+      } catch (err) {
+        sameBlockActivity = {
+          inspected: false,
+          totalTxCount: null,
+          sameSenderTxHashes: [],
+          samePayerTxHashes: [],
+          sponsorRegistryTxHashes: [],
+          detail: `block transaction list unavailable (${errorText(err)})`,
+        };
+      }
+    }
+  }
+
   return {
     txHash,
     tx,
@@ -706,6 +937,7 @@ export async function collectAttributionEvidence(
     senderBalance,
     payerVault,
     policyQuota,
+    ...(sameBlockActivity ? { sameBlockActivity } : {}),
   };
 }
 
@@ -866,6 +1098,20 @@ export function interpretAttributionEvidence(
   let sponsorDecisionSource: SponsorDecisionSource = null;
   let adapterContradictory = false;
 
+  const sameBlock = evidence.sameBlockActivity;
+  const sameBlockSenderConflict = Boolean(
+    sameBlock?.inspected && sameBlock.sameSenderTxHashes.length > 0,
+  );
+  const sameBlockPayerConflict = Boolean(
+    sameBlock?.inspected && sameBlock.samePayerTxHashes.length > 0,
+  );
+  const sameBlockRegistryConflict = Boolean(
+    sameBlock?.inspected && sameBlock.sponsorRegistryTxHashes.length > 0,
+  );
+  const sameBlockAmbiguous =
+    sameBlockSenderConflict || sameBlockPayerConflict || sameBlockRegistryConflict;
+  let blockedBySameBlockActivity = false;
+
   if (isSponsored) {
     if (statusOk) {
       sponsorApproved = true;
@@ -876,17 +1122,27 @@ export function interpretAttributionEvidence(
         sponsorDecisionSource = "debug_trace";
       }
       if (sponsorApproved === null) {
-        const decision = adapter.identifyApproval({
-          hasApprovalLog,
-          quotaDecreased,
-          quotaUnchanged,
-          senderOrdinaryDeltaWei,
-          totalFeeWei,
-          payerVaultDeltaWei,
-        });
-        sponsorApproved = decision.approved;
-        sponsorDecisionSource = decision.source;
-        adapterContradictory = decision.contradictory;
+        // Transaction-specific evidence (e.g. payer approval log) may still
+        // decide even when the block contains sibling transactions.
+        // Without transaction-specific evidence, conflicting same-block
+        // activity makes block-level N-1/N deltas inconclusive -> UNRESOLVED.
+        if (!hasApprovalLog && sameBlockAmbiguous) {
+          blockedBySameBlockActivity = true;
+          sponsorApproved = null;
+          sponsorDecisionSource = "unresolved";
+        } else {
+          const decision = adapter.identifyApproval({
+            hasApprovalLog,
+            quotaDecreased,
+            quotaUnchanged,
+            senderOrdinaryDeltaWei,
+            totalFeeWei,
+            payerVaultDeltaWei,
+          });
+          sponsorApproved = decision.approved;
+          sponsorDecisionSource = decision.source;
+          adapterContradictory = decision.contradictory;
+        }
       }
     }
   }
@@ -975,6 +1231,7 @@ export function interpretAttributionEvidence(
   if (evidence.trace.availability !== "AVAILABLE" && evidence.trace.availability !== "NOT_APPLICABLE") {
     reasons.add(TRACE_REASON[evidence.trace.availability]);
   }
+  if (blockedBySameBlockActivity) reasons.add("SAME_BLOCK_ACTIVITY_AMBIGUOUS");
   if (contradictoryEvidence) reasons.add("EVIDENCE_CONTRADICTORY");
   else if (isSponsored && !statusOk && sponsorApproved === null) reasons.add("EVIDENCE_MISSING");
 
@@ -1085,13 +1342,44 @@ export function interpretAttributionEvidence(
         payerVaultDeltaWei === null ? undefined : blockAggregate,
     });
   }
+  if (sameBlock) {
+    const conflictingHashes = Array.from(
+      new Set([
+        ...sameBlock.sameSenderTxHashes,
+        ...sameBlock.samePayerTxHashes,
+        ...sameBlock.sponsorRegistryTxHashes,
+      ]),
+    );
+    evidenceItems.push({
+      source: "block_activity",
+      scope: "block",
+      availability: sameBlock.inspected ? "AVAILABLE" : "UNAVAILABLE",
+      ...blockId,
+      interpretation: !sameBlock.inspected
+        ? "Containing block sibling transactions were not inspected (full block transaction list unavailable)."
+        : conflictingHashes.length === 0
+          ? `Containing block #${blockId.blockNumber} (${sameBlock.totalTxCount ?? 0} tx(s)) has no sibling transactions touching the same sender, payer, or SponsorRegistry.`
+          : `Containing block #${blockId.blockNumber} has ${conflictingHashes.length} sibling tx(s) touching same sender (${sameBlock.sameSenderTxHashes.length}), same payer (${sameBlock.samePayerTxHashes.length}), or SponsorRegistry (${sameBlock.sponsorRegistryTxHashes.length}): ${conflictingHashes.join(", ")}.`,
+      limitation:
+        sameBlock.inspected && conflictingHashes.length > 0
+          ? "Block-level N−1/N balance, quota, and vault deltas include same-block sibling activity and cannot safely settle fee liability without transaction-specific evidence (QuotaReserved log or valid trace)."
+          : undefined,
+    });
+  }
 
   const notes: string[] = contradictions.map((c) => c.note);
+  if (blockedBySameBlockActivity && sameBlock) {
+    notes.push(
+      `Same-block sibling activity detected in block ${blockNumber} (sameSender=${sameBlock.sameSenderTxHashes.length}, samePayer=${sameBlock.samePayerTxHashes.length}, sponsorRegistry=${sameBlock.sponsorRegistryTxHashes.length}) without transaction-specific evidence (no payer approval log and no usable execution trace); conservatively returning SPONSORED_UNRESOLVED instead of attributing from block-level aggregate deltas.`,
+    );
+  }
   if (isSponsored) {
     if (classification === "SPONSORED_UNRESOLVED") {
-      notes.push(
-        `Type 0x53 tx reverted (status=0, fee=${formatEther(totalFeeWei)} PROS = ${gasUsed} gas @ ${formatGwei(effectiveGasPriceWei)} gwei), but fee bearer is UNRESOLVED: no payer approval log was emitted and historical N-1/N balances were unavailable (pass prePostSnapshot or use an archive RPC to distinguish sponsor-billed revert from execution-time decline).`,
-      );
+      if (!blockedBySameBlockActivity) {
+        notes.push(
+          `Type 0x53 tx reverted (status=0, fee=${formatEther(totalFeeWei)} PROS = ${gasUsed} gas @ ${formatGwei(effectiveGasPriceWei)} gwei), but fee bearer is UNRESOLVED: no payer approval log was emitted and historical N-1/N balances were unavailable (pass prePostSnapshot or use an archive RPC to distinguish sponsor-billed revert from execution-time decline).`,
+        );
+      }
     } else if (classification === "SPONSOR_DECLINED_SENDER_PAID") {
       notes.push(
         `Type 0x53 tx declined by sponsor ${payer ?? "unknown"} at execution (status=0): per Atlantic v0.19.0 rules, tx is still included and SENDER ${sender} paid ${formatEther(totalFeeWei)} PROS (${gasUsed} gas @ ${formatGwei(effectiveGasPriceWei)} gwei).`,
