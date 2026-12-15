@@ -21,6 +21,7 @@ import { pathToFileURL } from "node:url";
 import { formatEther, type PublicClient } from "viem";
 import {
   attributeTransactionFee,
+  type EvidenceConfidence,
   type FeeClassification,
 } from "../src/diagnostics/feeAttribution.js";
 import { createPharosClient } from "../src/rpc/client.js";
@@ -71,6 +72,7 @@ export interface ReplayRow {
   expected: FeeClassification;
   classification: FeeClassification | null;
   feeBearer: string | null;
+  evidenceConfidence: EvidenceConfidence | null;
   evidenceState: string | null;
   sponsorDecisionSource: string | null;
   quotaReservedWei: string | null;
@@ -81,7 +83,7 @@ export interface ReplayRow {
 }
 
 /** Standalone (no snapshot) replay — archive reads may be pruned on some RPCs;
- *  rows then honestly report their classification/evidenceState as-is. */
+ *  rows then honestly report their classification, evidenceConfidence, and evidenceState as-is. */
 export async function replayProof(
   client: PublicClient,
   cases: ReplayCase[] = HISTORICAL_REPLAY_CASES,
@@ -96,6 +98,7 @@ export async function replayProof(
         expected: c.expected,
         classification: r.classification,
         feeBearer: r.feeBearer,
+        evidenceConfidence: r.evidenceConfidence,
         evidenceState: r.evidenceState,
         sponsorDecisionSource: r.sponsorDecisionSource,
         quotaReservedWei: r.quotaReservedWei?.toString() ?? null,
@@ -110,6 +113,7 @@ export async function replayProof(
         expected: c.expected,
         classification: null,
         feeBearer: null,
+        evidenceConfidence: null,
         evidenceState: null,
         sponsorDecisionSource: null,
         quotaReservedWei: null,
@@ -123,6 +127,10 @@ export async function replayProof(
   return rows;
 }
 
+export function formatReplayRowLine(r: ReplayRow): string {
+  return `     classification=${r.classification ?? `ERROR: ${r.error}`} expected=${r.expected} feeBearer=${r.feeBearer} confidence=${r.evidenceConfidence} evidenceState=${r.evidenceState} source=${r.sponsorDecisionSource}`;
+}
+
 async function main() {
   const client = createPharosClient(process.env.PHAROS_RPC_URL);
   console.log("pharos-sponsor-guard — keyless historical replay (read-only, no broadcasts)");
@@ -132,9 +140,7 @@ async function main() {
     console.log(
       `${r.match ? "PASS" : "FAIL"} ${r.label}`,
     );
-    console.log(
-      `     classification=${r.classification ?? `ERROR: ${r.error}`} expected=${r.expected} feeBearer=${r.feeBearer} evidence=${r.evidenceState} source=${r.sponsorDecisionSource}`,
-    );
+    console.log(formatReplayRowLine(r));
     if (r.totalFeeWei !== null) {
       console.log(
         `     gasCharged=${formatEther(BigInt(r.totalFeeWei))} PROS quotaReserved=${r.quotaReservedWei !== null ? `${formatEther(BigInt(r.quotaReservedWei))} PROS` : "n/a"} senderDelta=${r.senderOrdinaryDeltaWei !== null ? `${formatEther(BigInt(r.senderOrdinaryDeltaWei))} PROS` : "n/a"}`,

@@ -13,6 +13,7 @@ import {
 import { guardSponsoredRequest } from "../examples/guard-relayer.js";
 import { runJudgeDemo } from "../examples/judge-demo.js";
 import {
+  formatReplayRowLine,
   HISTORICAL_REPLAY_CASES,
   replayProof,
 } from "../examples/replay-proof.js";
@@ -38,6 +39,8 @@ import {
   resolvePendingNonce,
   waitForRawReceipt,
 } from "../src/rpc/client.js";
+import { createFixtureClient } from "../src/verify/evidence.js";
+import { loadChainEvidenceFixture } from "../src/verify/historical.js";
 import { runBoundaryVerification } from "../src/verify/runner.js";
 
 const SENDER: Address = "0x1111111111111111111111111111111111111111";
@@ -1591,7 +1594,41 @@ describe("Keyless historical replay (replay-proof)", () => {
     expect(rows[0]?.match).toBe(true);
     expect(rows[0]?.classification).toBe("SPONSORED_APP_REVERT");
     expect(rows[0]?.quotaReservedWei).toBe("330000000000000");
+    expect(rows[0]?.evidenceConfidence).toBe("CONFIRMED");
     expect(rows[0]?.evidenceState).toBe("confirmed");
+    expect(formatReplayRowLine(rows[0]!)).toContain("confidence=CONFIRMED evidenceState=confirmed");
+  });
+
+  it("replayProof reports consistent evidenceConfidence labels for all six historical cases (A1, A2, B1, B2, B3, B4)", async () => {
+    const fixture = await loadChainEvidenceFixture();
+    const client = createFixtureClient(fixture.calls);
+    const rows = await replayProof(client);
+    expect(rows).toHaveLength(6);
+
+    const byPrefix = (prefix: string) => {
+      const row = rows.find((r) => r.label.startsWith(prefix));
+      expect(row, `missing row ${prefix}`).toBeDefined();
+      return row!;
+    };
+
+    const expectedConfidence: Record<string, "CONFIRMED" | "CORROBORATED"> = {
+      A1: "CORROBORATED",
+      A2: "CORROBORATED",
+      B1: "CONFIRMED",
+      B2: "CONFIRMED",
+      B3: "CONFIRMED",
+      B4: "CONFIRMED",
+    };
+
+    for (const [id, confidence] of Object.entries(expectedConfidence)) {
+      const row = byPrefix(id);
+      expect(row.match, `${id} classification mismatch`).toBe(true);
+      expect(row.evidenceConfidence, `${id} confidence`).toBe(confidence);
+      const line = formatReplayRowLine(row);
+      expect(line).toContain(`confidence=${confidence}`);
+      expect(line).toContain(`evidenceState=${row.evidenceState}`);
+      expect(line).not.toMatch(/\bevidence=confirmed\b/);
+    }
   });
 });
 
