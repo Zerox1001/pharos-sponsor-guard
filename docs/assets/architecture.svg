@@ -24,7 +24,7 @@
   <rect class="bg" width="1400" height="760" />
 
   <text x="60" y="68" class="title">Pharos Sponsor Guard — Architecture</text>
-  <text x="60" y="100" class="sub">Reusable TypeScript SDK &amp; CLI for native Pharos 0x53 sponsored transactions (v1.1.10)</text>
+  <text x="60" y="100" class="sub">Reusable TypeScript SDK &amp; CLI for native Pharos 0x53 sponsored transactions (v1.1.12)</text>
 
   <!-- Main Transaction Lifecycle Column -->
   <text x="60" y="152" class="section-label">TRANSACTION LIFECYCLE PIPELINE</text>
@@ -58,7 +58,7 @@
   <text x="270" y="662" text-anchor="middle" class="box-fn">sponsor + sender + unresolved = total gas</text>
 
   <!-- Parallel Independent Components -->
-  <text x="580" y="152" class="section-label-green">INDEPENDENT READ-ONLY &amp; OFFLINE MODULES</text>
+  <text x="580" y="152" class="section-label-green">STANDALONE READ-ONLY &amp; OFFLINE MODULES</text>
 
   <rect class="box-side" x="580" y="170" width="760" height="145" />
   <text x="612" y="208" class="box-title">Historical Evidence Verifier (Keyless)</text>

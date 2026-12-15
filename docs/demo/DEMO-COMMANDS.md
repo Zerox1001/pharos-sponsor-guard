@@ -12,6 +12,6 @@ npm run verify-historical -- --offline
 # 3. Optional read-only live RPC re-verification (queries Atlantic RPC, broadcasts nothing)
 npm run verify-historical
 
-# 4. Deterministic test suite (151/151 passing)
+# 4. Deterministic test suite (179/179 passing)
 npm test
 ```

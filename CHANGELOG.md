@@ -19,7 +19,7 @@ Hygiene and documentation patch on top of `v1.1.11` (`bd6d26bd6776295f164551037c
 
 ## [1.1.11] — 14 Dec 2026
 
-**Release title: Audit Hardening — Nonce Coordination, Same-Block Conservatism, Trace Parsing & Codec Strictness.**
+**Release title: Security & Attribution Hardening — Nonce Coordination, Same-Block Conservatism, Trace Parsing & Codec Strictness.**
 
 Focused hardening release on top of `v1.1.10` (`6f01aa295f668220b0cf878830c3ea7dbe025c3a`). Broadcasts no transactions, consumes zero quota, and leaves all protected `v1.1.0` historical evidence files byte-for-byte identical.
 

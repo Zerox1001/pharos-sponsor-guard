@@ -1,4 +1,4 @@
-# Recording Guide — Pharos Sponsor Guard v1.1.10
+# Recording Guide — Pharos Sponsor Guard v1.1.12
 
 ## Technical Setup
 - **Resolution:** `1920 × 1080` (16:9)

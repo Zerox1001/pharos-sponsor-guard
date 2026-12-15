@@ -96,10 +96,10 @@ only; the private-key assignment rules run regardless of it.
    touching the same sender, same payer, or `SponsorRegistry` causes
    attribution without transaction-specific evidence to return
    `SPONSORED_UNRESOLVED` (`SAME_BLOCK_ACTIVITY_AMBIGUOUS`).
-6. **Live-send paths were not executed for v1.1.9–v1.1.11.** They spend quota.
+6. **Live-send paths were not executed for v1.1.9–v1.1.12.** They spend quota.
    They are covered by deterministic tests against mocked / in-process RPCs only.
 
-## v1.1.11 Hardening Audit Findings & Regression Coverage
+## v1.1.11 Self-Review Hardening Items & Regression Coverage
 
 | # | Hardening Item | Fix Summary | Regression Tests |
 |---|---|---|---|

@@ -1,6 +1,6 @@
 # Original Contributions Beyond the Official Starter Kit
 
-The official Pharos Sponsored Transaction Challenge starter kit demonstrates native `0x53` sponsorship boundaries through interactive exercises. **Pharos Sponsor Guard** converts those protocol behaviors into reusable developer infrastructure for preflight evaluation, fee attribution, financial reconciliation, and independent verification.
+The official Pharos Sponsored Transaction Challenge starter kit demonstrates native `0x53` sponsorship boundaries through interactive exercises. **Pharos Sponsor Guard** converts those protocol behaviors into reusable developer infrastructure for preflight evaluation, fee attribution, financial reconciliation, and keyless verification.
 
 ## Comparison
 

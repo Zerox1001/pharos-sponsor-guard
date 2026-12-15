@@ -1,7 +1,7 @@
 # Pharos Sponsor Guard — 75-Second Demonstration Script
 
 **Target length:** 60–75 seconds
-**Release:** `v1.1.10`
+**Release:** `v1.1.12`
 **Mode:** Keyless offline & read-only demonstration (0 private keys, 0 transactions broadcast, 0 PROS spent)
 
 ---
@@ -17,4 +17,4 @@
 | **0:42–0:55** | Highlight A2 vs B2 in the verifier output `[HISTORICAL]` | "In this historical comparison, the sponsor-declined transaction A2 charged Account A. The approved application revert B2 charged the sponsor vault and consumed policy quota." |
 | **0:55–1:04** | Highlight Financial Reconciliation table (`0.000330000 PROS` reserved vs `0.000034233 PROS` gas fee) | "Notice that B2's policy quota reservation was approximately 9.64 times the actual gas expenditure—and every wei reconciles across sponsor-paid, sender-paid, and unresolved totals." |
 | **1:04–1:11** | Highlight B4 Account B Control (`PASS`) | "Account B's separate control transaction succeeds cleanly under its own quota." |
-| **1:11–1:15** | Show README SDK snippet + `151/151 tests` passing | "Installable as an SDK or CLI, with 151 deterministic tests and keyless verification out of the box." |
+| **1:11–1:15** | Show README SDK snippet + `179/179 tests` passing | "Installable as an SDK or CLI, with 179 deterministic tests and keyless verification out of the box." |

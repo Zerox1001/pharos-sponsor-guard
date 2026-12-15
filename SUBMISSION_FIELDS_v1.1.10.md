@@ -1,6 +1,6 @@
 # Submission Fields — Pharos Sponsor Guard `v1.1.10`
 
-**Target form:** https://forms.gle/MZh3wVj4VYKg8qb36 *(archive reference for published `v1.1.10`; see `SUBMISSION_FIELDS_v1.1.11.md` for the `v1.1.11` hardening release candidate)*
+**Target form:** https://forms.gle/MZh3wVj4VYKg8qb36 *(archive reference for published `v1.1.10`; see `SUBMISSION_FIELDS_v1.1.12.md` for the latest release candidate)*
 
 ## 1. Project Name
 `Pharos Sponsor Guard` (`pharos-sponsor-guard`)
