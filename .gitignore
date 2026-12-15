@@ -9,3 +9,5 @@ reports/dry-run-*
 reports/replay-*
 reports/historical-*
 reports/live-*
+*.zip
+*.tgz
