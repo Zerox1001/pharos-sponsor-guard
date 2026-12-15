@@ -31,7 +31,7 @@ Focused hardening release on top of `v1.1.10` (`6f01aa295f668220b0cf878830c3ea7d
 - **Sender decline-gas reserve warning:** Added advisory `sender_decline_gas` preflight check (`WARN` when ordinary balance covers `tx.value` but not `tx.value + gasLimit × maxFeePerGas`; `PASS` when covered). Does not block otherwise valid sponsor-approved transactions in `guardedSend`.
 - **Strict `decodeSponsoredTx` signature validation:** `decodeSponsoredTx` now enforces secp256k1 bounds and EIP-2 low-s by default (matching `encodeSponsoredTx`), with an explicit `{ validateSignature: false }` opt-out for raw structural inspection and a standalone `validateSponsoredTxSignature` helper.
 - **Legacy `broadcastState` clarity:** Explicitly deprecated legacy `broadcastState` in favor of the authoritative `submission`, `inclusion`, and `execution` lifecycle fields, documenting why `broadcastState: "UNKNOWN"` coexists with `submission: "REJECTED"` on post-sign node rejections for pre-v1.1.9 compatibility.
-- **Documentation & submission-field alignment:** Removed stale "local release candidate" wording from `SUBMISSION_FIELDS_v1.1.10.md`, added `SUBMISSION_FIELDS_v1.1.11.md`, updated test counts (`179` across 7 files), and synchronized version metadata across `package.json`, `package-lock.json`, `src/cli.ts`, and docs.
+- **Documentation & metadata alignment:** Synchronized version metadata across `package.json`, `package-lock.json`, `src/cli.ts`, and docs, and updated test counts (`179` across 7 files; submission-field draft files added here were removed from the repo in `v1.1.12`).
 
 ## [1.1.10] — 13 Dec 2026
 

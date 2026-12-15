@@ -108,7 +108,7 @@ only; the private-key assignment rules run regardless of it.
 | 3 | Hardened trace parsing | `parseSponsorTrace` supports both top-level `sponsorWillPay` and nested `callTracer` trees; canonical 32-byte bool only; ambiguous multi-frame -> `INCOMPLETE`; reverts -> declined with reason. | `tests/v1111-hardening.test.ts` (4 tests) |
 | 4 | Sender decline-gas reserve warning | Added advisory `sender_decline_gas` `WARN` check (`value + gasLimit × maxFeePerGas`); does not block otherwise valid sponsor-approved sends in `guardedSend`. | `tests/v1111-hardening.test.ts` (4 tests) |
 | 5 | `decodeSponsoredTx` signature bounds | Enforces secp256k1 bounds & EIP-2 low-s by default (`validateSignature: true`); explicit `{ validateSignature: false }` structural opt-out + `validateSponsoredTxSignature` helper. | `tests/tx0x53.test.ts` (24 tests) |
-| 6 | Docs & submission-field alignment | Updated version to `1.1.11`, test count to `179`, fixed stale `v1.1.10` RC text, added `SUBMISSION_FIELDS_v1.1.11.md`. | `tests/cli.test.ts`, `tests/historical-replay.test.ts` |
+| 6 | Docs & metadata alignment | Updated version to `1.1.11`, test count to `179`, and synchronized release docs (temporary submission-field drafts were removed in `v1.1.12`). | `tests/cli.test.ts`, `tests/historical-replay.test.ts` |
 | 7 | Legacy `broadcastState` clarity | Marked `broadcastState` `@deprecated`; documented `submission`/`inclusion`/`execution` as authoritative and pinned exact state mappings. | `tests/v1111-hardening.test.ts` (1 comprehensive matrix test) |
 
 ### Recovering an `UNKNOWN` `guardedSend` outcome
