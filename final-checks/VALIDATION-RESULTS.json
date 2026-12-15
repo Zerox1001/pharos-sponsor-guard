@@ -1,4 +1,5 @@
 {
+  "note": "Author's own validation, not an independent audit.",
   "package": "pharos-sponsor-guard",
   "version": "1.1.11",
   "baseline": "v1.1.10 (6f01aa295f668220b0cf878830c3ea7dbe025c3a)",

@@ -1,3 +1,5 @@
+> Author's own validation, not an independent audit.
+
 # Known Limitations (`v1.1.11`)
 
 1. **Public RPC trace restriction:** The public Pharos Atlantic RPC refuses `debug_traceTransaction` (HTTP 403). `trace_availability` is reported explicitly as `NOT_EXECUTED`; `parseSponsorTrace` (`sponsorWillPay` + nested `callTracer`) is validated against synthetic unit-test fixtures rather than a live tracing node.

@@ -1,3 +1,5 @@
+> Author's own validation, not an independent audit.
+
 # Release Manifest — `pharos-sponsor-guard` `v1.1.11`
 
 | Field | Value |

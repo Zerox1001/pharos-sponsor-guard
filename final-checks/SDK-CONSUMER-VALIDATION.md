@@ -1,3 +1,5 @@
+> Author's own validation, not an independent audit.
+
 # Clean-Room Consumer SDK & CLI Validation (`v1.1.11`)
 
 - **Artifact tested:** `pharos-sponsor-guard-1.1.11.tgz` (packed via `npm pack`, installed into an isolated temporary directory outside the repository).
