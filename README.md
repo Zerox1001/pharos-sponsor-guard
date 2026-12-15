@@ -53,7 +53,7 @@ Each level needs more than the one before. Levels 1–3 are keyless and spend no
 | Level | Needs | What you run | What it establishes |
 | :--- | :--- | :--- | :--- |
 | **1. Offline** | nothing | `npm ci` · `npm test` · `npm run judge-demo` · `npm run verify-historical -- --offline` | The recorded chain evidence matches the recorded expectations under this code; 179 tests pass with no network |
-| **2. Read-only chain** | an RPC URL | `npm run verify-historical` · `npm run verify -- --dry-run` · `npm run attribute 0x…` | The chain still serves the same answers today, and the preflight still predicts against live budgets |
+| **2. Read-only chain** | an RPC URL | `npm run verify-historical` · `npm run replay-proof` · `npm run verify -- --dry-run` · `npm run attribute 0x…` | The chain still serves the same answers today, and the preflight still predicts against live budgets |
 | **3. Independent re-derivation** | your own RPC or explorer | Check the six hashes yourself; recompute `evidence/checksums.sha256`; re-capture the fixture with `--write-fixture` and diff it | Our recording is faithful, not just self-consistent |
 | **4. New on-chain evidence** | funded A/B/C wallets, keys; **spends quota** | `npm run verify -- --confirm-live` | Optional. Not needed to evaluate this submission |
 
@@ -207,6 +207,7 @@ Each case reports one of `PASS`, `FAIL`, `INCONCLUSIVE`, `NOT_EXECUTED`, derived
 | `npm run dev -- decode 0x53f8…` | Decode a raw `0x53` envelope and recover the sender. |
 | `npm run secret-scan` | Scan the workspace for private-key-shaped secrets (limits below). Exit `1` if one is found. |
 | `npm run judge-demo` | The nine-step offline judge walkthrough. |
+| `npm run replay-proof` | Read-only RPC replay of the six historical transactions via standalone attribution (queries the RPC; not offline). |
 
 ---
 
@@ -316,7 +317,7 @@ src/
 ├── verify/              # assertions, evidence fixtures, historical verifier, runner, reports, output guard
 ├── cli.ts               # Commander entrypoint
 └── index.ts             # public SDK exports
-examples/                # judge-demo, custom-adapter, guard-relayer, replay-proof, demo-offline, …
+examples/                # judge-demo (offline), demo-offline (offline), custom-adapter (mocked), replay-proof (read-only RPC), guard-relayer, …
 tests/                   # unit tests, CLI end-to-end (in-process fake RPC), evidence and historical replay
 evidence/                # manifest of the six historical transactions, recorded chain evidence, checksums
 reports/                 # v1.1.0 verification report (immutable); generated reports are git-ignored

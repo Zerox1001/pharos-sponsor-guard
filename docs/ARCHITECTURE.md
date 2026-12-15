@@ -34,7 +34,7 @@ src/protocol/        tx0x53.ts (RLP codec, digests, signing, recovery)
 
 ## Layer responsibilities
 
-- **protocol/** — Pure, offline code. No I/O. Owns the 0x53 wire format,
+- **protocol/** — Pure local code (no network I/O). Owns the 0x53 wire format,
   digests, EIP-2 signature rules, `PaymentContext` encoding, canonical-bool
   validation, Atlantic addresses/ABIs. See [PROTOCOL.md](./PROTOCOL.md).
 - **rpc/** — All network access. Preserves `payer`/`payerData` fields that
@@ -74,8 +74,11 @@ src/protocol/        tx0x53.ts (RLP codec, digests, signing, recovery)
   by replaying `evidence/chain-evidence.json`. `outputs.ts` refuses the
   protected v1.1.0 paths as outputs in every mode.
 - **examples/** — `composition-relayer.ts` (minimal SDK composition),
-  `judge-demo.ts` (offline simulated + historical demo), `demo-offline.ts`,
-  `guard-relayer.ts`, `identity-spoof-b.ts` (opt-in, quota-spending, gated).
+  `judge-demo.ts` (offline simulated + historical demo), `demo-offline.ts`
+  (offline mocked demo), `custom-adapter.ts` (mocked adapter example, no RPC),
+  `replay-proof.ts` (read-only RPC replay of the six historical txs; not
+  offline), `guard-relayer.ts`, `identity-spoof-b.ts` (opt-in, quota-spending,
+  gated).
 
 ## Design invariants
 

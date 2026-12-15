@@ -39,7 +39,8 @@ function printJson(obj: unknown): void {
 /**
  * Verification safety gate (exported for tests): live verification broadcasts
  * transactions and spends sponsor quota, so it requires explicit confirmation.
- * Offline/historical modes (dry-run, judge-demo, attribute) never trigger this.
+ * Offline modes (verify-historical --offline, judge-demo, demo) and read-only
+ * RPC modes (verify --dry-run, verify-historical, attribute, replay-proof) never trigger this.
  */
 export function assertLiveConfirmation(opts: {
   dryRun?: boolean;
@@ -56,7 +57,7 @@ export function assertLiveConfirmation(opts: {
 program
   .command("preflight")
   .description(
-    "Run 6-stage preflight guard on a candidate 0x53 sponsored transaction before broadcast",
+    "Run 6-stage preflight guard on a candidate 0x53 sponsored transaction before broadcast (read-only RPC)",
   )
   .requiredOption("--sender <address>", "Sender address")
   .requiredOption("--to <address>", "Target contract address")
@@ -142,7 +143,7 @@ program
 program
   .command("attribute")
   .description(
-    "Parse receipts and N-1 vs N balances to attribute who paid gas for one or more tx hashes",
+    "Parse receipts and N-1 vs N balances to attribute who paid gas for one or more tx hashes (read-only RPC)",
   )
   .argument("<txHashes...>", "One or more transaction hashes")
   .option("--rpc <url>", "RPC URL")
@@ -207,7 +208,7 @@ program
 program
   .command("monitor")
   .description(
-    "Monitor SponsorRegistry vault balances, pending withdrawals, and tx runway",
+    "Monitor SponsorRegistry vault balances, pending withdrawals, and tx runway (read-only RPC)",
   )
   .option(
     "--sponsors <addresses>",
@@ -362,7 +363,7 @@ program
 program
   .command("verify-historical")
   .description(
-    "Re-verify the historical boundary transactions with the current code. Keyless and read-only; never broadcasts, never spends quota, never rewrites the historical evidence",
+    "Re-verify the historical boundary transactions with the current code (read-only RPC by default; pass --offline to replay the recorded fixture without querying an RPC). Keyless; never broadcasts, never spends quota, never rewrites historical evidence",
   )
   .option("--offline", "Replay the version-controlled chain-evidence fixture instead of querying an RPC (the chain is NOT queried; labelled OFFLINE_REPLAY)", false)
   .option("--rpc <url>", "RPC URL (read-only)")
@@ -390,7 +391,7 @@ program
 program
   .command("budget")
   .description(
-    "Read ChallengeSponsor remainingBudgetWei and ordinary PROS balance for one or more wallet addresses",
+    "Read ChallengeSponsor remainingBudgetWei and ordinary PROS balance for one or more wallet addresses (read-only RPC)",
   )
   .argument("<addresses...>", "One or more wallet addresses")
   .option(

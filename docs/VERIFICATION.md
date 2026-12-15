@@ -6,7 +6,7 @@ historical mode broadcasts, activates accounts, or spends quota.
 | Mode | Command | Network | Broadcasts? | Spends quota? |
 |------|---------|---------|-------------|---------------|
 | **Offline** | `npm test` · `npm run demo` · `npm run judge-demo` · `npm run verify-historical -- --offline` | None (mock clients, recorded fixture) | No | No |
-| **Historical, read-only** | `npm run verify-historical` · `npm run attribute -- <hash>` | Read-only RPC | No | No |
+| **Historical, read-only** | `npm run verify-historical` · `npm run replay-proof` · `npm run attribute -- <hash>` | Read-only RPC | No | No |
 | **Preflight only** | `npm run verify -- --dry-run` · `npm run preflight` · `npm run monitor` · `npm run budget` | Read-only RPC | No | No |
 | **Live testnet** | `npm run verify -- --confirm-live` (keys in local `.env` only) | Atlantic | Yes — only with `--confirm-live` | Yes — only with `--confirm-live` |
 
@@ -85,6 +85,7 @@ lineage) and `CHANGELOG.md`.
 npm run monitor        # SponsorRegistry vault health vs water level
 npm run budget 0xYourAddress...
 npm run attribute -- 0xTxHash...
+npm run replay-proof   # read-only RPC replay of the six historical txs (not offline)
 npm run preflight -- --sender 0x... --to 0x... --data 0x... --payer 0x... --gas-limit 150000
 npm run verify -- --dry-run   # real budgets, predictions only, zero spend
 ```

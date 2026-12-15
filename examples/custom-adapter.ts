@@ -1,5 +1,5 @@
 /**
- * Custom SponsorAdapter — offline example (mocked client, no keys, no RPC).
+ * Custom SponsorAdapter — mocked local example (no keys, no RPC).
  *
  * The attribution engine is payer-agnostic: payer-specific evidence (which
  * approval event to read, how to interpret it) lives behind the public
@@ -162,7 +162,7 @@ export async function runCustomAdapterDemo(): Promise<string[]> {
     say(`           decision source=${result.sponsorDecisionSource ?? "none"}  fee=${formatEther(result.totalFeeWei)} PROS  reasons=${result.reasons.join(", ")}`);
   };
 
-  say("pharos-sponsor-guard — CUSTOM SPONSOR ADAPTER EXAMPLE (offline: mocked client, no keys, no RPC)");
+  say("pharos-sponsor-guard — CUSTOM SPONSOR ADAPTER EXAMPLE (mocked client, no keys, no RPC)");
   say("Fixture: reverted 0x53 tx paid by an allow-list sponsor emitting SponsorApproved(sender, txDigest);");
   say("          historical balance/vault/quota reads are unavailable. Same evidence for both runs.");
   say("");

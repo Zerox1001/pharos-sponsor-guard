@@ -1,12 +1,12 @@
 /**
- * Keyless read-only replay of the historical v1.1.0 boundary proof using the
- * CURRENT attribution code. No keys, no broadcasts, no quota spent: it only
- * reads the six published transactions/receipts (and archive state when the
- * RPC serves it) and checks each classification against the expected outcome
- * recorded in SUBMISSION_PROOF.md.
+ * Keyless read-only RPC replay (not offline) of the historical v1.1.0 boundary
+ * proof using the CURRENT attribution code. No keys, no broadcasts, no quota
+ * spent: it queries an Atlantic RPC for the six published transactions/receipts
+ * (and archive state when the RPC serves it) and checks each classification
+ * against the expected outcome recorded in SUBMISSION_PROOF.md.
  *
  * This bridges the v1.1.0-proof / current-code gap for judges: run it on any
- * checkout to re-derive every classification independently.
+ * checkout to re-derive every classification against the RPC.
  *
  * Usage:
  *   npm run replay-proof            # uses PHAROS_RPC_URL or the public Atlantic RPC
@@ -133,7 +133,7 @@ export function formatReplayRowLine(r: ReplayRow): string {
 
 async function main() {
   const client = createPharosClient(process.env.PHAROS_RPC_URL);
-  console.log("pharos-sponsor-guard — keyless historical replay (read-only, no broadcasts)");
+  console.log("pharos-sponsor-guard — keyless historical replay (read-only RPC, not offline, no broadcasts)");
   console.log("Cases: B2 vs A1/A2 (same receipt status 0x0, opposite fee bearers) + B control\n");
   const rows = await replayProof(client);
   for (const r of rows) {
@@ -154,7 +154,7 @@ async function main() {
     outPath,
     JSON.stringify(
       {
-        generatedBy: "replay-proof (read-only, standalone attribution, no snapshot)",
+        generatedBy: "replay-proof (read-only RPC, not offline, standalone attribution, no snapshot)",
         cases: rows,
       },
       null,
