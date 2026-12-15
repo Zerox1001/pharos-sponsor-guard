@@ -1,6 +1,6 @@
 > Author's own validation, not an independent audit.
 
-# Known Limitations (`v1.1.11`)
+# Known Limitations (`v1.1.12`)
 
 1. **Public RPC trace restriction:** The public Pharos Atlantic RPC refuses `debug_traceTransaction` (HTTP 403). `trace_availability` is reported explicitly as `NOT_EXECUTED`; `parseSponsorTrace` (`sponsorWillPay` + nested `callTracer`) is validated against synthetic unit-test fixtures rather than a live tracing node.
 2. **In-process nonce coordination only:** Built-in `InProcessNonceCoordinator` and `PendingNonceManager` are memory-backed and do not coordinate across processes or survive restarts; multi-process relayers must supply an external distributed `NonceCoordinator`.

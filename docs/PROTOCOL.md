@@ -85,7 +85,7 @@ preview the same identity semantics.
   source; selector `0x1e0cf379` is asserted at encode time, and earlier
   releases checked it against the on-chain contract.
 - Six Atlantic transactions produced by v1.1.0 (see
-  [VERIFICATION.md](./VERIFICATION.md)) are re-verified by v1.1.11 with
+  [VERIFICATION.md](./VERIFICATION.md)) are re-verified by v1.1.12 with
   `npm run verify-historical`, online and offline.
 
 ## Version lineage (evidence-relevant changes only)
@@ -103,4 +103,5 @@ preview the same identity semantics.
 | v1.1.8 | Nonce manager, SponsorAdapter refactor (backward compatible), broadcast acceptance states, RPC-failure hardening, judge-demo, `--confirm-live` gate, 74 tests | None on proof cases (re-verified) |
 | v1.1.9 | `verify-historical` (online and `--offline`), evidence confidence, assertion-driven statuses, submission/inclusion/execution fields, protected-output guard, missing-is-not-zero fixes, 148 tests | None on proof cases: all six re-verified PASS, online and offline. v1.1.0 files unchanged (checksummed) |
 | v1.1.10 (`6f01aa29…`) | `unresolvedFeeWei` & `attributionComplete`, observed vs expected reservation ratio, historical calldata & A1 `payerData` verification, 151 tests | None on proof cases: all six re-verified PASS, online and offline. v1.1.0 files unchanged (checksummed) |
-| v1.1.11 | Nonce coordination in `guardedSend`, conservative same-block attribution, nested `callTracer` trace parsing, `sender_decline_gas` WARN check, strict `decodeSponsoredTx` signature bounds, legacy `broadcastState` clarification, 179 tests | None on proof cases: all six re-verified PASS, online and offline. v1.1.0 files unchanged (checksummed) |
+| v1.1.11 (`bd6d26bd…`) | Nonce coordination in `guardedSend`, conservative same-block attribution, nested `callTracer` trace parsing, `sender_decline_gas` WARN check, strict `decodeSponsoredTx` signature bounds, legacy `broadcastState` clarification, 179 tests | None on proof cases: all six re-verified PASS, online and offline. v1.1.0 files unchanged (checksummed) |
+| v1.1.12 | LF line-ending fix for `SUBMISSION_PROOF.md` + `.gitattributes`, `final-audit/` → `final-checks/`, untracked generated reports, README/docs wording precision, 179 tests | None on proof cases: `sha256sum -c` passes 5/5 raw and all six cases PASS online and offline |

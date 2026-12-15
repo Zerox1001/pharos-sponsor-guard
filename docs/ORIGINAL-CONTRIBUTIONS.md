@@ -4,7 +4,7 @@ The official Pharos Sponsored Transaction Challenge starter kit demonstrates nat
 
 ## Comparison
 
-| Capability | Official Starter Kit | Pharos Sponsor Guard (`v1.1.11`) |
+| Capability | Official Starter Kit | Pharos Sponsor Guard (`v1.1.12`) |
 | :--- | :--- | :--- |
 | **Sponsored transaction exercises** | Protocol demonstration scripts (`./lab`) | Reusable TypeScript SDK (`pharos-sponsor-guard`) and CLI |
 | **Preflight decisions** | Reference workflow | Structured `runPreflightGuard()` returning `ALLOW` / `WARN` / `BLOCK` with machine-readable reason codes, plus `guardedSend()` |

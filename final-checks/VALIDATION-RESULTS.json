@@ -1,10 +1,10 @@
 {
   "note": "Author's own validation, not an independent audit.",
   "package": "pharos-sponsor-guard",
-  "version": "1.1.11",
-  "baseline": "v1.1.10 (6f01aa295f668220b0cf878830c3ea7dbe025c3a)",
+  "version": "1.1.12",
+  "baseline": "v1.1.11 (bd6d26bd6776295f164551037c88d350fdf3a610)",
   "historicalEvidenceProducer": "v1.1.0 (8335bf3fcc800bee802396c7a9c4c5b7b8acef6f)",
-  "validatedAt": "2026-12-14",
+  "validatedAt": "2026-12-15",
   "nodeVersion": "v26.14.0",
   "npmVersion": "11.21.3",
   "commands": [

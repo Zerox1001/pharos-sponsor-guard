@@ -3,6 +3,20 @@
 All notable changes are documented here. This project follows the Atlantic
 testnet v0.19.0 sponsored-transaction (type 0x53) specification conventions.
 
+## [1.1.12] — 15 Dec 2026
+
+**Release title: Release Hygiene, Checksum Line-Ending Alignment & Wording Precision.**
+
+Hygiene and documentation patch on top of `v1.1.11` (`bd6d26bd6776295f164551037c88d350fdf3a610`). Broadcasts no transactions, consumes zero quota, adds no features, and leaves all protected `v1.1.0` historical evidence values untouched.
+
+### Fixed
+
+- **Checksum line endings:** Converted `SUBMISSION_PROOF.md` from CRLF to LF (content unchanged) and added a minimal `.gitattributes` enforcing `eol=lf` for `SUBMISSION_PROOF.md`, `evidence/**`, and `reports/**` so `sha256sum -c evidence/checksums.sha256` passes on Linux and Windows without normalization workarounds.
+- **README wording precision:** Clarified that `npm run verify-historical -- --offline` replays a recorded fixture without querying the chain (pointing to online `npm run verify-historical` or the explorer for chain confirmation), and updated the `SUBMISSION_PROOF.md` note to reflect the added B2/historical-evidence notes and corrected `--confirm-live` command.
+- **Naming & author-validation labeling:** Renamed `final-audit/` to `final-checks/` with an explicit `"Author's own validation, not an independent audit."` header in each file; replaced `"independently reproduces"` with `"replays"` and `"independent control"` with `"separate control"` in `docs/demo/CAPTIONS.srt` and `docs/demo/DEMO-SCRIPT.md`.
+- **Untracked generated reports:** Removed the six gitignored generated outputs (`reports/dry-run-*`, `reports/replay-proof.json`, `reports/historical-verification.*`) from Git tracking (`git rm --cached`) while preserving the two immutable `v1.1.0` proof reports (`reports/verification-report.{json,md}`), so running documented read-only commands no longer dirties the working tree.
+- **Fresh-eyes wording & version consistency:** Updated version metadata (`1.1.12`) across `package.json`, `package-lock.json`, `src/cli.ts`, manifests, and docs; replaced stale test counts (`151` → `179`), stale version tags (`v1.1.10`/`v1.1.11` → `v1.1.12`), and imprecise `"audit"` / `"independent"` wording across docs and demo scripts.
+
 ## [1.1.11] — 14 Dec 2026
 
 **Release title: Audit Hardening — Nonce Coordination, Same-Block Conservatism, Trace Parsing & Codec Strictness.**

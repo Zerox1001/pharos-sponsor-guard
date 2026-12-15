@@ -1,6 +1,6 @@
 > Author's own validation, not an independent audit.
 
-# Historical Financial Reconciliation (`v1.1.0` Evidence, Verified by `v1.1.10`)
+# Historical Financial Reconciliation (`v1.1.0` Evidence, Verified by `v1.1.12`)
 
 | Metric | Exact Wei | PROS |
 | :--- | ---: | ---: |

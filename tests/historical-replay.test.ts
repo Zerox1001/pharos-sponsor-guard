@@ -158,7 +158,7 @@ describe("Historical verification", () => {
     const result = await readOut(root);
     expect(result.evidenceProducer.commit).toBe(PRODUCER_COMMIT);
     expect(result.evidenceProducer.release).toBe("v1.1.0");
-    expect(result.verifier.release).toBe("v1.1.11");
+    expect(result.verifier.release).toBe("v1.1.12");
     expect(result.manifestSha256).toBe("ee0349dc99d5295d115df442e5c854b3f8e860e1bb7155f7c89d9a4ade647248");
     // Expectations come from the immutable v1.1.0 files only.
     expect(result.sources).toEqual(PROTECTED_HISTORICAL_PATHS);
