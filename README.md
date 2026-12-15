@@ -52,7 +52,7 @@ Each level needs more than the one before. Levels 1–3 are keyless and spend no
 
 | Level | Needs | What you run | What it establishes |
 | :--- | :--- | :--- | :--- |
-| **1. Offline** | nothing | `npm ci` · `npm test` · `npm run judge-demo` · `npm run verify-historical -- --offline` | The recorded chain evidence matches the recorded expectations under this code; 179 tests pass with no network |
+| **1. Offline** | nothing | `npm ci` · `npm test` · `npm run judge-demo` · `npm run verify-historical -- --offline` | The recorded chain evidence matches the recorded expectations under this code; 180 tests pass with no network |
 | **2. Read-only chain** | an RPC URL | `npm run verify-historical` · `npm run replay-proof` · `npm run verify -- --dry-run` · `npm run attribute 0x…` | The chain still serves the same answers today, and the preflight still predicts against live budgets |
 | **3. Independent re-derivation** | your own RPC or explorer | Check the six hashes yourself; recompute `evidence/checksums.sha256`; re-capture the fixture with `--write-fixture` and diff it | Our recording is faithful, not just self-consistent |
 | **4. New on-chain evidence** | funded A/B/C wallets, keys; **spends quota** | `npm run verify -- --confirm-live` | Optional. Not needed to evaluate this submission |
@@ -153,11 +153,11 @@ Pharos native sponsored transactions (`type 0x53`) have fee and quota behaviour 
 
 ## Quick start
 
-Requires Node `^22.12.0 || ^24.0.0 || >=26.0.0`. The `v1.1.12` release candidate was executed on Node `v26.14.0` (npm `11.21.3`), where all 179 tests, `verify-historical --offline`, read-only `verify-historical`, and `judge-demo` passed (GitHub Actions CI covers Node 22, 24, and 26 on push/PR).
+Requires Node `^22.12.0 || ^24.0.0 || >=26.0.0`. The `v1.1.12` release candidate was executed on Node `v22.24.0` (npm `10.9.9`) and Node `v26.14.0` (npm `11.21.3`), where all 180 tests, `verify-historical --offline`, read-only `verify-historical`, `replay-proof`, and `judge-demo` passed (GitHub Actions CI covers Node 22, 24, and 26 on push/PR).
 
 ```bash
 npm ci
-npm test          # 179 tests; no network, no keys
+npm test          # 180 tests; no network, no keys
 npm run build     # compiles the SDK and CLI to dist/
 npm run demo      # offline demo with clearly labelled simulated data
 ```
@@ -213,7 +213,7 @@ Each case reports one of `PASS`, `FAIL`, `INCONCLUSIVE`, `NOT_EXECUTED`, derived
 
 ## Programmatic SDK
 
-The package's export surface is unchanged from v1.1.8; v1.1.9 adds fields to existing results. A runnable relayer integration is in [examples/guard-relayer.ts](examples/guard-relayer.ts); a sponsor with a different event scheme is handled in [examples/custom-adapter.ts](examples/custom-adapter.ts).
+The package preserves backward-compatible exports across `v1.1.x` while adding attribution, nonce-coordination, and verification helpers. A runnable relayer integration is in [examples/guard-relayer.ts](examples/guard-relayer.ts); a sponsor with a different event scheme is handled in [examples/custom-adapter.ts](examples/custom-adapter.ts).
 
 ```ts
 import {
@@ -276,10 +276,10 @@ const pools = await snapshotSponsorPools({
 
 **Verified for this release, on this machine**
 
-- 179 tests in 7 files pass; no test uses a network or a key. Twelve run the CLI and the example scripts end to end, against an in-process RPC that never accepts a transaction.
-- `npm run verify-historical -- --offline` exits `0`; `npm run verify-historical` (read-only) exits `0`.
-- Library coverage (`src/**` without the CLI entry): statements 92.06%, branches 80.45%, functions 92.70%, lines 92.54%. The CLI entry runs only as a child process, which the in-process instrumenter cannot see, so it is excluded from these numbers and covered by the end-to-end tests instead. The floor in `vitest.config.ts` is 91 / 80 / 92 / 92.
-- The npm tarball (58 files) installs into a fresh project; its CLI and SDK import work there.
+- 180 tests in 7 files pass; no test uses a network or a key. Twelve run the CLI and the example scripts end to end, against an in-process RPC that never accepts a transaction.
+- `npm run verify-historical -- --offline` exits `0`; `npm run verify-historical` (read-only) and `npm run replay-proof` (read-only) exit `0`.
+- Library coverage (`src/**` without the CLI entry): statements 92.00%, branches 82.03%, functions 93.02%, lines 92.62%. The CLI entry runs only as a child process, which the in-process instrumenter cannot see, so it is excluded from these numbers and covered by the end-to-end tests instead. The floor in `vitest.config.ts` is 91 / 80 / 92 / 92.
+- The npm tarball (66 files) installs into a fresh project; its CLI and SDK import work there.
 - The three v1.1.0 files and the two evidence inputs hash to the values in `evidence/checksums.sha256`.
 - `npm run secret-scan` passes; `npm audit` reports 0 vulnerabilities.
 

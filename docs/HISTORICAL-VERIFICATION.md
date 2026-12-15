@@ -2,9 +2,9 @@
 
 `npm run verify-historical` re-checks six transactions that were sent on 10 Dec 2026 by release **v1.1.0** (commit `8335bf3`). It is keyless and read-only.
 
-- The transactions were **not** regenerated for v1.1.9 and are not presented as v1.1.9 transactions.
+- The transactions were **not** regenerated for later releases (`v1.1.9`–`v1.1.12`) and are not presented as their transactions.
 - The v1.1.0 report was **not** rewritten. Its files are immutable and checksummed.
-- v1.1.9's own output goes to separate files.
+- The verifier's own output goes to separate files.
 
 ## What it does
 
@@ -97,7 +97,7 @@ The v1.1.0 report states its window as `#34314822 → #34314911`, and its final 
 | Account snapshots, final | `#34314914`, `#34314915`, `#34314916` |
 | Everything together | `#34314822 → #34314916` |
 
-v1.1.0 read its final pool snapshot at `#34314911` (timestamp 1796902770) and then took the three final account snapshots as separate unpinned `latest` reads, which landed on the next three blocks (timestamps 1796902772–1796902774). Nothing was rewritten to hide this; v1.1.9's report explains it from the recorded block identities.
+v1.1.0 read its final pool snapshot at `#34314911` (timestamp 1796902770) and then took the three final account snapshots as separate unpinned `latest` reads, which landed on the next three blocks (timestamps 1796902772–1796902774). Nothing was rewritten to hide this; the verifier's report explains it from the recorded block identities.
 
 ## Financial reconciliation
 
