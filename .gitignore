@@ -11,3 +11,4 @@ reports/historical-*
 reports/live-*
 *.zip
 *.tgz
+docs/demo/demo-player.html
